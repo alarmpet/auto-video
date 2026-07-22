@@ -405,6 +405,19 @@ test("image modelLockHash includes the canonical standalone Ollama lock", async 
   assert.notEqual(after.modelLockHash, before.modelLockHash);
 });
 
+test("image stack lock rejects a divergent standalone Ollama lock reference", async () => {
+  const root = await seedLockWorkspace("ollama-reference-");
+  const imagePath = join(root, "config", "model-locks", "yadam-sdxl-ipadapter-v1.json");
+  const imageLock = JSON.parse(await readFile(imagePath, "utf8"));
+  imageLock.ollamaModelLock = "config/model-locks/a-different-ollama-lock.json";
+  await writeFile(imagePath, JSON.stringify(imageLock));
+
+  await assert.rejects(
+    loadImageStackLock(root),
+    error => error.code === "ollama_model_lock_reference_mismatch"
+  );
+});
+
 test("host preflight reports one specific model mismatch", async () => {
   const tempRoot = await mkdtemp(join(tmpdir(), "ollama-preflight-"));
   await mkdir(join(tempRoot, "config", "model-locks"), { recursive: true });

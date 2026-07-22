@@ -111,6 +111,12 @@ export async function loadImageStackLock(workspaceRoot) {
   if (lock.schemaVersion !== "1.0.0" || lock.stackId !== "yadam-sdxl-ipadapter-v1") {
     throw Object.assign(new Error("invalid image stack lock"), { code: "invalid_image_stack_lock" });
   }
+  if (lock.ollamaModelLock !== OLLAMA_LOCK_PATH) {
+    throw ollamaModelError(
+      "ollama_model_lock_reference_mismatch",
+      `image stack Ollama lock reference must equal ${OLLAMA_LOCK_PATH}`
+    );
+  }
   const ollamaLock = await loadOllamaModelLock(workspaceRoot);
   const ollamaVision = {
     model: ollamaLock.model,
