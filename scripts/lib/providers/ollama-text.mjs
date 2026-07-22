@@ -13,6 +13,12 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { createHash } from "node:crypto";
 import { isOllamaTextEnabled, loadOllamaModelLock, normalizeOllamaLoopbackOrigin } from "../yadam/images/model-lock.mjs";
 import { resourceLockPath, acquireResourceLock, releaseResourceLock } from "../pipeline/resource-lock.mjs";
+import { hashCanonical } from "../pipeline/canonical-json.mjs";
+import { loadValidatedCheckpoint, writeLlmCheckpoint } from "../pipeline/llm-checkpoint.mjs";
+
+// Bump when generateJson's result shape or validation semantics change in a
+// way that would make an old checkpoint's payload unsafe to resume from.
+const OLLAMA_TEXT_RUNNER_VERSION = "1.0.0";
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 const compiledSchemaCache = new WeakMap();
@@ -117,10 +123,13 @@ function findLockedTag(tags, locked) {
 
 function compiledValidator(schema) {
   let validate = compiledSchemaCache.get(schema);
-  if (!validate) {
-    validate = ajv.compile(schema);
-    compiledSchemaCache.set(schema, validate);
-  }
+  if (validate) return validate;
+  // A schema with $id registers globally in the shared ajv instance; a
+  // second, differently-referenced object with the same $id (e.g. the same
+  // schema file re-read from disk) must reuse that registration rather than
+  // re-compile, or ajv throws "schema ... already exists".
+  validate = (schema?.$id && ajv.getSchema(schema.$id)) || ajv.compile(schema);
+  compiledSchemaCache.set(schema, validate);
   return validate;
 }
 
@@ -178,14 +187,30 @@ export function createOllamaTextEngine({
      * @param {string} args.user
      * @param {object} args.schema JSON Schema used as both the Ollama `format` and local response validation.
      * @param {AbortSignal} [args.signal]
+     * @param {string} [args.jobDir] When supplied, a validated checkpoint under this identity skips the call entirely; a fresh result is checkpointed after success.
+     * @param {string} [args.route] Route-policy route this call was dispatched under (checkpoint identity only).
+     * @param {(payload: object) => { pass: boolean }|Promise<{ pass: boolean }>} [args.validateQuality] Extra caller-owned quality gate a resumed checkpoint must still pass.
      */
-    async generateJson({ jobId, stageId, targetId, system, user, schema, signal }) {
+    async generateJson({ jobId, stageId, targetId, system, user, schema, signal, jobDir, route = null, validateQuality }) {
       if (!isOllamaTextEnabled(hostConfig)) {
         throw ollamaTextError("ollama_text_disabled", "Ollama text generation is disabled");
       }
       const locked = await lockPromise;
 
-      return withOllamaGpuLease({ workspaceRoot, ownerJobId: jobId, ownerStage: stageId, signal }, async () => {
+      const checkpointIdentity = {
+        jobId, stageId, targetId, route, modelDigest: locked.digest,
+        promptHash: hashCanonical({ system, user }), schemaHash: hashCanonical(schema),
+        runnerVersion: OLLAMA_TEXT_RUNNER_VERSION
+      };
+      if (jobDir) {
+        const resumed = await loadValidatedCheckpoint(jobDir, checkpointIdentity, {
+          validateSchema: payload => compiledValidator(schema)(payload.value),
+          validateQuality
+        });
+        if (resumed) return resumed.payload;
+      }
+
+      const result = await withOllamaGpuLease({ workspaceRoot, ownerJobId: jobId, ownerStage: stageId, signal }, async () => {
         const tagBefore = await observeTag(locked, signal);
         if (tagBefore.digest !== locked.digest || tagBefore.size !== locked.sizeBytes) {
           throw ollamaTextError(
@@ -265,6 +290,11 @@ export function createOllamaTextEngine({
           }
         };
       });
+
+      if (jobDir) {
+        await writeLlmCheckpoint(jobDir, { ...checkpointIdentity, payload: result });
+      }
+      return result;
     }
   });
 }

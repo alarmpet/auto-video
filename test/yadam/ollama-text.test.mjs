@@ -260,3 +260,84 @@ test("withOllamaGpuLease releases the lease even when the wrapped call throws", 
   const lease = await acquireResourceLock({ workspaceRoot: root, lockPath, resource: "gpu", ownerJobId: "job-b", ownerStage: "test" });
   await releaseResourceLock(lease);
 });
+
+test("a validated checkpoint resumes a repeated call with zero Ollama requests and no GPU lease", async () => {
+  const root = await seedLockWorkspace();
+  const lock = await loadOllamaModelLock(root);
+  const jobDir = await mkdtemp(join(tmpdir(), "ollama-text-checkpoint-job-"));
+  let calls = 0;
+  const engine = createOllamaTextEngine({
+    workspaceRoot: root,
+    hostConfig: enabledHostConfig(),
+    fetchImpl: async url => {
+      calls += 1;
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+      }
+      return Response.json({ message: { content: JSON.stringify({ text: "first run" }) } });
+    }
+  });
+  const args = { jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: REPAIR_SCHEMA, jobDir, route: "ollama_repair" };
+
+  const first = await engine.generateJson(args);
+  assert.equal(first.value.text, "first run");
+  assert.ok(calls > 0);
+
+  // A concurrent gpu-lease holder proves the resumed call never touches the lease.
+  const lockPath = resourceLockPath(root, "gpu");
+  const holder = await acquireResourceLock({ workspaceRoot: root, lockPath, resource: "gpu", ownerJobId: "other", ownerStage: "vision" });
+  const callsBeforeResume = calls;
+  const resumed = await engine.generateJson(args);
+  await releaseResourceLock(holder);
+
+  assert.equal(calls, callsBeforeResume, "resumed call must not touch Ollama at all");
+  assert.deepEqual(resumed, first);
+});
+
+test("a checkpoint is a cache miss and the model is called again when the schema hash changes", async () => {
+  const root = await seedLockWorkspace();
+  const lock = await loadOllamaModelLock(root);
+  const jobDir = await mkdtemp(join(tmpdir(), "ollama-text-checkpoint-schema-"));
+  let calls = 0;
+  const engine = createOllamaTextEngine({
+    workspaceRoot: root,
+    hostConfig: enabledHostConfig(),
+    fetchImpl: async url => {
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+      }
+      calls += 1;
+      return Response.json({ message: { content: JSON.stringify({ text: `run ${calls}` }) } });
+    }
+  });
+  await engine.generateJson({ jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: REPAIR_SCHEMA, jobDir });
+
+  const otherSchema = Object.freeze({ ...REPAIR_SCHEMA, properties: { ...REPAIR_SCHEMA.properties, extra: { type: "string" } } });
+  const second = await engine.generateJson({ jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: otherSchema, jobDir });
+  assert.equal(calls, 2, "a different schema hash must not resume the prior checkpoint");
+  assert.equal(second.value.text, "run 2");
+});
+
+test("a checkpoint is a cache miss when the caller's extra quality gate now rejects it", async () => {
+  const root = await seedLockWorkspace();
+  const lock = await loadOllamaModelLock(root);
+  const jobDir = await mkdtemp(join(tmpdir(), "ollama-text-checkpoint-quality-"));
+  let calls = 0;
+  const engine = createOllamaTextEngine({
+    workspaceRoot: root,
+    hostConfig: enabledHostConfig(),
+    fetchImpl: async url => {
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+      }
+      calls += 1;
+      return Response.json({ message: { content: JSON.stringify({ text: "x" }) } });
+    }
+  });
+  const args = { jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: REPAIR_SCHEMA, jobDir };
+  await engine.generateJson(args);
+  assert.equal(calls, 1);
+
+  await engine.generateJson({ ...args, validateQuality: () => ({ pass: false }) });
+  assert.equal(calls, 2, "a failing quality gate must not resume the prior checkpoint");
+});

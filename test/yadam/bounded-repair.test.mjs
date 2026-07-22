@@ -4,6 +4,20 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertRepairAllowed, repairSceneWarnings } from "../../scripts/lib/yadam/bounded-repair.mjs";
+import { createOllamaTextEngine } from "../../scripts/lib/providers/ollama-text.mjs";
+import { loadOllamaModelLock } from "../../scripts/lib/yadam/images/model-lock.mjs";
+
+const projectRoot = process.cwd();
+
+async function seedLockWorkspace(prefix = "bounded-repair-lock-") {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  await mkdir(join(root, "config", "model-locks"), { recursive: true });
+  await writeFile(
+    join(root, "config", "model-locks", "ollama-gemma4-12b.json"),
+    await readFile(join(projectRoot, "config", "model-locks", "ollama-gemma4-12b.json"))
+  );
+  return root;
+}
 
 const SENTENCES = [
   "첫째 사건이 있었습니다.",
@@ -177,4 +191,40 @@ test("repairSceneWarnings itself refuses to run after approval 2, before any eng
     error => error.code === "repair_after_approval_forbidden"
   );
   assert.equal(calls, 0);
+});
+
+test("repairSceneWarnings resumes an interrupted repair from a checkpoint with zero repeat Ollama calls", async () => {
+  const jobDir = await tempJobDir();
+  const lockRoot = await seedLockWorkspace();
+  const lock = await loadOllamaModelLock(lockRoot);
+  const repaired = [...SENTENCES];
+  repaired[2] = "셋째 사건은 달랐네요.";
+  let fetchCalls = 0;
+  const realEngine = () => createOllamaTextEngine({
+    workspaceRoot: lockRoot,
+    hostConfig: { llm: { ollamaTextEnabled: true }, ollama: { baseUrl: "http://127.0.0.1:11434" } },
+    fetchImpl: async url => {
+      fetchCalls += 1;
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+      }
+      return Response.json({ message: { content: JSON.stringify({ repairedText: repaired.join(" ") }) } });
+    }
+  });
+
+  const first = await repairSceneWarnings({
+    jobDir, jobId: "job-a", workspaceRoot: lockRoot, hostConfig: { llm: { ollamaTextEnabled: true } },
+    scene: scene(), violations: [TARGET_VIOLATION], createTextEngineImpl: realEngine
+  });
+  assert.equal(first.repairs[0].applied, true);
+  const callsAfterFirst = fetchCalls;
+  assert.ok(callsAfterFirst > 0);
+
+  // Simulate a fresh process resuming the same job/target after interruption.
+  const second = await repairSceneWarnings({
+    jobDir, jobId: "job-a", workspaceRoot: lockRoot, hostConfig: { llm: { ollamaTextEnabled: true } },
+    scene: scene(), violations: [TARGET_VIOLATION], createTextEngineImpl: realEngine
+  });
+  assert.equal(fetchCalls, callsAfterFirst, "resumed repair must not call Ollama again");
+  assert.equal(second.sourceText, first.sourceText);
 });

@@ -22,6 +22,21 @@ import { readJson } from "../pipeline/atomic-store.mjs";
 const SCHEMA_PATH = fileURLToPath(new URL("../../../schemas/yadam/local-style-repair.schema.json", import.meta.url));
 const PROMPT_PATH = fileURLToPath(new URL("../../../prompts/yadam/local-style-repair.md", import.meta.url));
 
+/**
+ * A checkpoint-resumed generateJson call already has its metric row from the
+ * attempt that created the checkpoint (or, after a true crash/resume, this is
+ * the first write for that identity). Either way, `llm_metric_duplicate`
+ * here means "this exact attempt is already recorded" — a no-op, not an
+ * error — so a resumed repair never appears as a second, phantom attempt.
+ */
+async function recordLlmAttemptOnce(jobDir, metric) {
+  try {
+    await recordLlmAttempt(jobDir, metric);
+  } catch (error) {
+    if (error.code !== "llm_metric_duplicate") throw error;
+  }
+}
+
 function repairError(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -123,10 +138,12 @@ export async function repairSceneWarnings({
         targetId,
         system: systemPrompt,
         user: JSON.stringify({ sceneId: envelope.sceneId, sentences: envelope.sentences, allowedReplacements: envelope.allowedReplacements, invariants: envelope.invariants, violation: violation.message }),
-        schema
+        schema,
+        jobDir,
+        route: routeDecision.route
       });
     } catch (error) {
-      await recordLlmAttempt(jobDir, {
+      await recordLlmAttemptOnce(jobDir, {
         jobId, stageId: "segment_repair", targetId, attempt: 1,
         engineId: "ollama-text", model: null, reasoningEffort: null, policyTier: "local",
         inputChars: systemPrompt.length, outputChars: 0, durationMs: Date.now() - startedAt,
@@ -144,7 +161,7 @@ export async function repairSceneWarnings({
       scriptQa
     });
 
-    await recordLlmAttempt(jobDir, {
+    await recordLlmAttemptOnce(jobDir, {
       jobId, stageId: "segment_repair", targetId, attempt: 1,
       engineId: "ollama-text", model: generated.model, modelDigest: generated.modelDigest,
       reasoningEffort: null, policyTier: "local",
