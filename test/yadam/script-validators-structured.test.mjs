@@ -109,6 +109,31 @@ test("legacy wrapper preserves the original check order and dialogue exclusion",
   ]);
 });
 
+test("legacy wrapper delegates to scene checks and retains representative legacy strings", async () => {
+  const text = '"same dialogue."\n"same dialogue."\nNarration only.';
+  const result = performAllChecks(text);
+  const source = await readFile(new URL("../../scripts/lib/yadam/script-validators.mjs", import.meta.url), "utf8");
+
+  assert.match(source, /export function performAllChecks\(text\)\s*\{\s*const result = performSceneChecks\(\[\{ segmentId: null, sceneId: null, sourceText: text \}\], LEGACY_SCRIPT_QA\);/u);
+  assert.deepEqual(result, {
+    gateStatus: "warning",
+    checks: [
+      { name: "Hanja check", passed: true, violations: [] },
+      { name: "Meta info check", passed: true, violations: [] },
+      { name: "Smart quotes check", passed: true, violations: [] },
+      { name: "Adjacent same dialogue check", passed: false, violations: ['Adjacent same dialogue: "same dialogue."'] },
+      { name: "습니다 3연속 check", passed: true, violations: [] },
+      { name: "Ending repeat check", passed: true, violations: [] },
+      { name: "Derogatory terms limit check", passed: true, violations: [] },
+      { name: "Dialogue ratio check", passed: true, violations: [] },
+      { name: "Narration 500 chars limit check", passed: true, violations: [] },
+      { name: "Double conjunction check", passed: true, violations: [] },
+      { name: "Time redundancy check", passed: true, violations: [] },
+      { name: "Long sentences check", passed: true, violations: [] }
+    ]
+  });
+});
+
 test("legacy structured defaults preserve the original ending repeat list", () => {
   const source = readFile(new URL("../../scripts/lib/yadam/script-validators.mjs", import.meta.url), "utf8");
 

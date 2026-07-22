@@ -206,7 +206,7 @@ export function checkLongSentences(text) {
   };
 }
 
-function performLegacyChecks(text) {
+function evaluateLegacyChecks(text) {
   const checks = [
     { name: "Hanja check", res: checkHanja(text) },
     { name: "Meta info check", res: checkMeta(text) },
@@ -351,6 +351,17 @@ function quotePairMismatches(text) {
  * Runs QA against scene records while retaining the location of local violations.
  */
 export function performSceneChecks(scenes, scriptQa = {}) {
+  if (scriptQa === LEGACY_SCRIPT_QA && scenes?.length === 1 && scenes[0]?.segmentId === null && scenes[0]?.sceneId === null) {
+    const legacy = evaluateLegacyChecks(scenes[0].sourceText);
+    const checkIds = ["hanja", "meta", "quote_pair", "adjacent_same_dialogue", "seumnida_3", "ending_repeat", "derogatory", "dialogue_ratio", "narration_block", "double_conjunction", "time_redundancy", "long_sentence"];
+    const scene = { ...scenes[0], sentences: indexSentences(scenes[0].sourceText) };
+    const checks = legacy.checks.map((check, index) => ({
+      name: check.name,
+      passed: check.passed,
+      violations: check.violations.map(message => makeViolation(checkIds[index], scene, null, message))
+    }));
+    return { gateStatus: legacy.gateStatus, checks, violations: checks.flatMap(check => check.violations) };
+  }
   const config = { ...LEGACY_SCRIPT_QA, ...scriptQa };
   const indexedScenes = (scenes || []).map(scene => ({ ...scene, sentences: indexSentences(scene.sourceText) }));
   const allText = indexedScenes.map(scene => scene.sourceText || "").join("\n\n");
@@ -510,5 +521,13 @@ export function performSceneChecks(scenes, scriptQa = {}) {
 }
 
 export function performAllChecks(text) {
-  return performLegacyChecks(text);
+  const result = performSceneChecks([{ segmentId: null, sceneId: null, sourceText: text }], LEGACY_SCRIPT_QA);
+  return {
+    gateStatus: result.gateStatus,
+    checks: result.checks.map(check => ({
+      name: check.name,
+      passed: check.passed,
+      violations: check.violations.map(violation => violation.message)
+    }))
+  };
 }
