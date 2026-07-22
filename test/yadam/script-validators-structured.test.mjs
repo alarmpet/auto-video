@@ -121,6 +121,83 @@ test("time redundancy excludes rendered cross-scene matches beyond its configure
   assert.equal(result.violations.some(row => row.checkId === "time_redundancy"), false);
 });
 
+test("a narration block spanning scenes is reported on the later scene", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "Alpha." },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "Bravo." }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0, narrationBlockMax: 10 });
+
+  const violation = result.violations.find(row => row.checkId === "narration_block");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "narration_block",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+});
+
+test("adjacent repeated dialogue spanning scenes is reported on the later dialogue", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: '"Same."' },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: '"Same."' }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+
+  const violation = result.violations.find(row => row.checkId === "adjacent_same_dialogue");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "adjacent_same_dialogue",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+});
+
+test("different dialogue across scenes remains valid", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: '"First."' },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: '"Second."' }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+
+  assert.equal(result.violations.some(row => row.checkId === "adjacent_same_dialogue"), false);
+});
+
+test("three narration sentences ending in seumnida across scenes are reported on the third sentence", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "\uCCAB \uBB38\uC7A5 \uC2B5\uB2C8\uB2E4." },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "\uB450 \uBC88\uC9F8 \uBB38\uC7A5 \uC2B5\uB2C8\uB2E4. \uC138 \uBC88\uC9F8 \uBB38\uC7A5 \uC2B5\uB2C8\uB2E4." }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+
+  const violation = result.violations.find(row => row.checkId === "seumnida_3");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "seumnida_3",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 1,
+    severity: "warning",
+    message: undefined
+  });
+});
+
+test("time redundancy uses NFC-trimmed rendered scenes for distance and location", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "  e\u0301\uC0BC \uB144   " },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "3\uB144." }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0, timeRedundancyWindowChars: 6 });
+
+  const violation = result.violations.find(row => row.checkId === "time_redundancy");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "time_redundancy",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+});
+
 test("legacy wrapper preserves the original check order and dialogue exclusion", () => {
   const result = performAllChecks('"같은 대사입니다."\n"같은 대사입니다."\n문장입니다.');
 
