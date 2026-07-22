@@ -11,11 +11,9 @@ import { assertRealPathWithin } from "../pipeline/path-policy.mjs";
 import { getApprovedVisualPlanningInput, updateCoverageSection } from "./script-service.mjs";
 import { loadPassedAudioHandoff } from "./tts-service.mjs";
 
-import { withResourceLock } from "../pipeline/resource-lock.mjs";
-import { loadImageStackLock } from "./images/model-lock.mjs";
-import { preflightImageHost } from "./images/host-preflight.mjs";
+import { withResourceLock, resourceLockPath } from "../pipeline/resource-lock.mjs";
+import { prepareImageOperationLock } from "./images/image-operation-lock.mjs";
 import { createComfyClient } from "./images/comfyui-client.mjs";
-import { createOllamaVisionCritic } from "./images/ollama-vision-critic.mjs";
 import { compileImageRequest } from "./images/prompt-compiler.mjs";
 import { validateVisualSlots, publishRenderPlan } from "./images/visual-slot-plan.mjs";
 import {
@@ -50,7 +48,7 @@ async function ensureImageJobLayout(jobDir) {
 async function withImageMutationLock({ jobDir, ownerStage, signal }, fn) {
   const job = await loadJob(jobDir);
   const resource = `yadam-image-${job.jobId}`;
-  const lockPath = join(job.workspaceRoot, "exports", ".locks", `${resource}.lock`);
+  const lockPath = resourceLockPath(job.workspaceRoot, resource);
   return withResourceLock({ workspaceRoot: job.workspaceRoot, lockPath, resource, ownerJobId: job.jobId, ownerStage, signal, staleAfterMs: 300000 }, async () => {
     const reloaded = await loadJob(jobDir);
     if (reloaded.jobId !== job.jobId) throw Object.assign(new Error("job changed while acquiring image lock"), { code: "image_job_changed" });
@@ -78,8 +76,16 @@ export async function buildApproval2Previews({ jobDir, signal }, options = {}) {
     const selectRec = resolvePassedArtifactByRole(job, "yadam.thumbnail.selection");
 
     const hostConfig = job.config.host || {};
-    const lock = await loadImageStackLock(job.workspaceRoot);
-    const preflight = await preflightImageHost({ workspaceRoot: job.workspaceRoot, hostConfig, fetchImpl, signal });
+    const {
+      lockSnapshot: lock,
+      preflight,
+      critic
+    } = await prepareImageOperationLock({
+      workspaceRoot: job.workspaceRoot,
+      hostConfig,
+      fetchImpl,
+      signal
+    }, options.critic ? { createOllamaVisionCriticImpl: () => options.critic } : undefined);
     if (!preflight.ready) {
       throw Object.assign(new Error("Host preflight check failed"), { code: "host_preflight_failed", preflight });
     }
@@ -105,7 +111,6 @@ export async function buildApproval2Previews({ jobDir, signal }, options = {}) {
     // Generate provisional reference images, representative scenes, composed thumbnail
     // Wait, let's mock or simulate the raster generation for simplicity if mockComfyClient is supplied
     const comfy = options.comfyClient || createComfyClient({ baseUrl: hostConfig.comfyui.baseUrl, fetchImpl });
-    const critic = options.critic || createOllamaVisionCritic({ baseUrl: hostConfig.ollama.baseUrl, fetchImpl });
 
     // 1. provisional references
     const references = [];
@@ -311,7 +316,19 @@ export async function generateProductionImages({ jobDir, signal }, options = {})
     }
 
     const hostConfig = job.config.host || {};
-    const lock = await loadImageStackLock(job.workspaceRoot);
+    const {
+      lockSnapshot: lock,
+      preflight,
+      critic
+    } = await prepareImageOperationLock({
+      workspaceRoot: job.workspaceRoot,
+      hostConfig,
+      fetchImpl,
+      signal
+    }, options.critic ? { createOllamaVisionCriticImpl: () => options.critic } : undefined);
+    if (!preflight.ready) {
+      throw Object.assign(new Error("Host preflight check failed"), { code: "host_preflight_failed", preflight });
+    }
 
     const productionInputHash = hashCanonical({
       approvedArtifactSetHash: planning.approvedArtifactSetHash,

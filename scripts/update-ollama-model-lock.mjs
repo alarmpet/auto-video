@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { writeCanonicalJson } from "./lib/pipeline/atomic-store.mjs";
 import { hashCanonical } from "./lib/pipeline/canonical-json.mjs";
 import { withResourceLock } from "./lib/pipeline/resource-lock.mjs";
-import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyOllamaModelInfo } from "./lib/yadam/images/model-lock.mjs";
+import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, validateOllamaModelLock, verifyOllamaModelInfo } from "./lib/yadam/images/model-lock.mjs";
 
 const LOCK_PATH = "config/model-locks/ollama-gemma4-12b.json";
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
@@ -187,9 +187,24 @@ export async function updateOllamaLock({
     if (expectedCurrentDigest !== currentLock.digest) {
       throw reLockError("ollama_relock_current_digest_mismatch", "Current lock digest changed before the locked compare-and-swap");
     }
-    const nextLock = { ...currentLock, digest: observedDigest };
+    const nextLock = observedInfo
+      ? {
+          schemaVersion: currentLock.schemaVersion,
+          model: observedInfo.name,
+          digest: observedInfo.digest,
+          sizeBytes: observedInfo.size,
+          quantization: observedInfo.details?.quantization_level,
+          capabilities: Array.isArray(observedInfo.capabilities) ? [...observedInfo.capabilities] : observedInfo.capabilities
+        }
+      : { ...currentLock, digest: observedDigest };
     delete nextLock.modelLockHash;
-    if (observedInfo) verifyOllamaModelInfo(nextLock, observedInfo);
+    if (observedInfo) {
+      // Reuse the lock validator through the public loader policy: model,
+      // quantization and capabilities remain fixed while inspected size may
+      // legitimately change with an explicitly accepted digest.
+      validateOllamaModelLock(nextLock);
+      verifyOllamaModelInfo(nextLock, observedInfo);
+    }
     const result = { oldHash: currentLock.modelLockHash, newHash: hashCanonical(nextLock), lock: nextLock, written: false };
     if (!observedInfo || !write) return result;
     await writeCanonicalJson(resolve(workspaceRoot, LOCK_PATH), nextLock);
@@ -224,8 +239,15 @@ async function main() {
     acceptedNewDigest: args.inspect ? undefined : args.accept_new,
     baseUrl: process.env.OLLAMA_HOST || "http://127.0.0.1:11434"
   });
-  const proposedLock = { ...currentLock, digest: observedInfo.digest };
-  delete proposedLock.modelLockHash;
+  const proposedLock = {
+    schemaVersion: currentLock.schemaVersion,
+    model: observedInfo.name,
+    digest: observedInfo.digest,
+    sizeBytes: observedInfo.size,
+    quantization: observedInfo.details?.quantization_level,
+    capabilities: Array.isArray(observedInfo.capabilities) ? [...observedInfo.capabilities] : observedInfo.capabilities
+  };
+  validateOllamaModelLock(proposedLock);
   const verified = verifyOllamaModelInfo(proposedLock, observedInfo);
   if (args.inspect) {
     process.stdout.write(`${JSON.stringify(verified)}\n`);

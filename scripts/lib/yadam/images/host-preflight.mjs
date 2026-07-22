@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
-import { loadImageStackLock, loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyLockedFile, verifyOllamaModelInfo } from "./model-lock.mjs";
+import { loadImageStackLock, normalizeOllamaLoopbackOrigin, validateImageStackLockSnapshot, verifyLockedFile, verifyOllamaModelInfo } from "./model-lock.mjs";
 import { loadWorkflowDescriptor, compileWorkflow } from "./workflow-template.mjs";
 
 function spawnChecked(executable, args, options, spawnImpl = spawn) {
@@ -42,11 +42,11 @@ function waitForSpawnOrError(child) {
   });
 }
 
-export async function preflightImageHost({ workspaceRoot = process.cwd(), hostConfig, autoStart = false, signal, fetchImpl = fetch, spawnImpl = spawn }) {
-  const [lock, ollamaLock] = await Promise.all([
-    loadImageStackLock(workspaceRoot),
-    loadOllamaModelLock(workspaceRoot)
-  ]);
+export async function preflightImageHost({ workspaceRoot = process.cwd(), hostConfig, lockSnapshot, autoStart = false, signal, fetchImpl = fetch, spawnImpl = spawn }) {
+  const lock = lockSnapshot
+    ? validateImageStackLockSnapshot(lockSnapshot)
+    : await loadImageStackLock(workspaceRoot);
+  const ollamaLock = lock.ollamaModelLockSnapshot;
   const comfyUrl = hostConfig.comfyui.baseUrl;
   const ollamaUrl = normalizeOllamaLoopbackOrigin(hostConfig.ollama.baseUrl);
   const failures = [];

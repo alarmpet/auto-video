@@ -65,7 +65,7 @@ export function validateOllamaModelLock(lock) {
     lock.schemaVersion !== "1.0.0" ||
     lock.model !== "gemma4:12b" ||
     !DIGEST_PATTERN.test(lock.digest) ||
-    lock.sizeBytes !== 7556508396 ||
+    !Number.isSafeInteger(lock.sizeBytes) || lock.sizeBytes <= 0 ||
     lock.quantization !== "Q4_K_M" ||
     !sameCapabilities(lock.capabilities, ["completion", "vision", "audio", "tools", "thinking"])
   ) {
@@ -128,7 +128,56 @@ export async function loadImageStackLock(workspaceRoot) {
   const standaloneOllamaLock = { ...ollamaLock };
   delete standaloneOllamaLock.modelLockHash;
   const modelLockHash = hashCanonical({ imageStackLock: lock, ollamaModelLock: standaloneOllamaLock });
-  return deepFreeze({ ...lock, ollamaVision, modelLockHash });
+  return validateImageStackLockSnapshot({
+    ...lock,
+    ollamaVision,
+    ollamaModelLockSnapshot: ollamaLock,
+    modelLockHash
+  });
+}
+
+export function validateImageStackLockSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") {
+    throw ollamaModelError("image_model_lock_snapshot_mismatch", "image model lock snapshot is missing");
+  }
+  const imageStackLock = { ...snapshot };
+  delete imageStackLock.ollamaVision;
+  delete imageStackLock.ollamaModelLockSnapshot;
+  delete imageStackLock.modelLockHash;
+  if (
+    imageStackLock.schemaVersion !== "1.0.0" ||
+    imageStackLock.stackId !== "yadam-sdxl-ipadapter-v1" ||
+    imageStackLock.ollamaModelLock !== OLLAMA_LOCK_PATH
+  ) {
+    throw ollamaModelError("image_model_lock_snapshot_mismatch", "image stack lock snapshot is invalid");
+  }
+
+  const ollamaModelLock = validateOllamaModelLock(snapshot.ollamaModelLockSnapshot);
+  const standaloneOllamaLock = { ...ollamaModelLock };
+  delete standaloneOllamaLock.modelLockHash;
+  if (ollamaModelLock.modelLockHash !== hashCanonical(standaloneOllamaLock)) {
+    throw ollamaModelError("image_model_lock_snapshot_mismatch", "standalone Ollama snapshot hash does not match its contents");
+  }
+  const ollamaVision = {
+    model: standaloneOllamaLock.model,
+    digest: standaloneOllamaLock.digest,
+    sizeBytes: standaloneOllamaLock.sizeBytes,
+    quantization: standaloneOllamaLock.quantization,
+    capabilities: standaloneOllamaLock.capabilities.filter(capability => capability === "vision")
+  };
+  if (hashCanonical(snapshot.ollamaVision) !== hashCanonical(ollamaVision)) {
+    throw ollamaModelError("image_model_lock_snapshot_mismatch", "derived Ollama vision snapshot does not match the standalone lock");
+  }
+  const expectedHash = hashCanonical({ imageStackLock, ollamaModelLock: standaloneOllamaLock });
+  if (snapshot.modelLockHash !== expectedHash) {
+    throw ollamaModelError("image_model_lock_snapshot_mismatch", "image model lock hash does not match its snapshot");
+  }
+  return deepFreeze({
+    ...imageStackLock,
+    ollamaVision,
+    ollamaModelLockSnapshot: ollamaModelLock,
+    modelLockHash: expectedHash
+  });
 }
 
 export async function sha256File(filePath) {

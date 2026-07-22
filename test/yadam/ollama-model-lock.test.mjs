@@ -8,6 +8,7 @@ import {
   loadImageStackLock,
   loadOllamaModelLock,
   normalizeOllamaLoopbackOrigin,
+  validateImageStackLockSnapshot,
   verifyOllamaModelInfo
 } from "../../scripts/lib/yadam/images/model-lock.mjs";
 import { inspectOllamaModel, updateOllamaLock } from "../../scripts/update-ollama-model-lock.mjs";
@@ -66,6 +67,67 @@ test("re-lock rejects an unconfirmed digest change", async () => {
   await assert.rejects(
     updateOllamaLock({ expectedCurrentDigest: lock.digest, acceptedNewDigest: "f".repeat(64), observedDigest: "e".repeat(64) }),
     error => error.code === "ollama_relock_confirmation_mismatch"
+  );
+});
+
+test("re-lock rebuilds mutable size metadata from the accepted stable inspection", async () => {
+  const root = await seedLockWorkspace("ollama-relock-metadata-");
+  const current = await loadOllamaModelLock(root);
+  const nextDigest = "f".repeat(64);
+  const nextSize = current.sizeBytes + 4096;
+  const result = await updateOllamaLock({
+    workspaceRoot: root,
+    expectedCurrentDigest: current.digest,
+    acceptedNewDigest: nextDigest,
+    observedDigest: nextDigest,
+    observedInfo: {
+      name: current.model,
+      digest: nextDigest,
+      size: nextSize,
+      details: { quantization_level: current.quantization },
+      capabilities: current.capabilities
+    },
+    write: false
+  });
+
+  assert.equal(result.lock.digest, nextDigest);
+  assert.equal(result.lock.sizeBytes, nextSize);
+  assert.equal(result.lock.quantization, current.quantization);
+  assert.deepEqual(result.lock.capabilities, current.capabilities);
+
+  await assert.rejects(
+    updateOllamaLock({
+      workspaceRoot: root,
+      expectedCurrentDigest: current.digest,
+      acceptedNewDigest: nextDigest,
+      observedDigest: nextDigest,
+      observedInfo: {
+        name: current.model,
+        digest: nextDigest,
+        size: nextSize,
+        details: { quantization_level: "Q8_0" },
+        capabilities: current.capabilities
+      },
+      write: false
+    }),
+    error => error.code === "invalid_ollama_model_lock"
+  );
+  await assert.rejects(
+    updateOllamaLock({
+      workspaceRoot: root,
+      expectedCurrentDigest: current.digest,
+      acceptedNewDigest: nextDigest,
+      observedDigest: nextDigest,
+      observedInfo: {
+        name: current.model,
+        digest: nextDigest,
+        size: nextSize,
+        details: { quantization_level: current.quantization },
+        capabilities: current.capabilities.filter(capability => capability !== "vision")
+      },
+      write: false
+    }),
+    error => error.code === "invalid_ollama_model_lock"
   );
 });
 
@@ -397,6 +459,8 @@ test("image modelLockHash includes the canonical standalone Ollama lock", async 
   const ollamaLock = JSON.parse(await readFile(ollamaPath, "utf8"));
   const before = await loadImageStackLock(root);
   assert.equal(before.modelLockHash, hashCanonical({ imageStackLock: imageLock, ollamaModelLock: ollamaLock }));
+  assert.equal(before.ollamaModelLockSnapshot.digest, ollamaLock.digest);
+  assert.equal(before.ollamaModelLockSnapshot.modelLockHash, hashCanonical(ollamaLock));
 
   ollamaLock.digest = "f".repeat(64);
   await writeFile(ollamaPath, JSON.stringify(ollamaLock));
@@ -416,6 +480,73 @@ test("image stack lock rejects a divergent standalone Ollama lock reference", as
     loadImageStackLock(root),
     error => error.code === "ollama_model_lock_reference_mismatch"
   );
+});
+
+test("image operation snapshot rejects hash and standalone-lock mismatches", async () => {
+  const root = await seedLockWorkspace("ollama-snapshot-mismatch-");
+  const snapshot = await loadImageStackLock(root);
+  assert.throws(
+    () => validateImageStackLockSnapshot({ ...snapshot, modelLockHash: "f".repeat(64) }),
+    error => error.code === "image_model_lock_snapshot_mismatch"
+  );
+  assert.throws(
+    () => validateImageStackLockSnapshot({
+      ...snapshot,
+      ollamaModelLockSnapshot: { ...snapshot.ollamaModelLockSnapshot, digest: "f".repeat(64) }
+    }),
+    error => error.code === "image_model_lock_snapshot_mismatch"
+  );
+});
+
+test("host preflight uses the supplied D1 snapshot after the lock file is re-locked to D2", async () => {
+  const root = await seedLockWorkspace("ollama-preflight-snapshot-");
+  const imagePath = join(root, "config", "model-locks", "yadam-sdxl-ipadapter-v1.json");
+  const imageLock = JSON.parse(await readFile(imagePath, "utf8"));
+  Object.assign(imageLock, {
+    customNode: { targetPath: join(root, "missing-node"), commit: "0".repeat(40) },
+    checkpoint: { path: join(root, "missing-checkpoint"), filename: "missing.safetensors", sizeBytes: 1, sha256: "0".repeat(64) },
+    models: {
+      clipVision: { targetPath: join(root, "missing-clip"), sizeBytes: 1, sha256: "0".repeat(64) },
+      ipAdapter: { targetPath: join(root, "missing-ipadapter"), sizeBytes: 1, sha256: "0".repeat(64) }
+    },
+    fonts: {
+      bold: { path: join(root, "missing-bold"), sizeBytes: 1, sha256: "0".repeat(64) },
+      regular: { path: join(root, "missing-regular"), sizeBytes: 1, sha256: "0".repeat(64) }
+    }
+  });
+  await writeFile(imagePath, JSON.stringify(imageLock));
+  const d1 = await loadImageStackLock(root);
+  const ollamaPath = join(root, "config", "model-locks", "ollama-gemma4-12b.json");
+  const d2 = JSON.parse(await readFile(ollamaPath, "utf8"));
+  d2.digest = "f".repeat(64);
+  await writeFile(ollamaPath, JSON.stringify(d2));
+
+  const fetchImpl = async url => {
+    if (url.endsWith("/system_stats")) return Response.json({});
+    if (url.endsWith("/queue")) return Response.json({ queue_running: [], queue_pending: [] });
+    if (url.endsWith("/object_info")) return Response.json({});
+    if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: d1.ollamaModelLockSnapshot.model, digest: d1.ollamaModelLockSnapshot.digest, size: d1.ollamaModelLockSnapshot.sizeBytes }] });
+    if (url.endsWith("/api/show")) return Response.json({ details: { quantization_level: d1.ollamaModelLockSnapshot.quantization, families: ["mllm"] }, capabilities: d1.ollamaModelLockSnapshot.capabilities });
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const spawnImpl = () => ({
+    stdout: { on(event, callback) { if (event === "data") callback(Buffer.from("0".repeat(40))); } },
+    stderr: { on() {} },
+    once(event, callback) { if (event === "exit") callback(0); }
+  });
+  const result = await preflightImageHost({
+    workspaceRoot: root,
+    lockSnapshot: d1,
+    hostConfig: {
+      comfyui: { baseUrl: "http://127.0.0.1:8188", autoStart: false },
+      ollama: { baseUrl: "http://127.0.0.1:11434" }
+    },
+    fetchImpl,
+    spawnImpl
+  });
+
+  assert.equal(result.ollama.digest, d1.ollamaModelLockSnapshot.digest);
+  assert.equal(result.failures.some(failure => failure.code.startsWith("ollama_model_")), false);
 });
 
 test("host preflight reports one specific model mismatch", async () => {
