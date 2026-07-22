@@ -7,6 +7,9 @@ const DEFAULT_DEBRIS_SCAN_LIMIT = 128;
 const DEFAULT_DEBRIS_REMOVE_LIMIT = 8;
 const MAX_DEBRIS_SCAN_LIMIT = 512;
 const MAX_DEBRIS_REMOVE_LIMIT = 32;
+const MAX_RECLAIM_CHAIN_DEPTH = 32;
+const LEGACY_RESOURCE_BASENAME_LIMIT = 64;
+const HASHED_RESOURCE_PREFIX_LENGTH = 16;
 
 function pidState(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "indeterminate";
@@ -22,11 +25,22 @@ function resourceLocked(message, details = {}) {
   return Object.assign(new Error(message), { code: "resource_locked", ...details });
 }
 
-function validateLockPath({ workspaceRoot, lockPath, resource }) {
+function validateResource(resource) {
   if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(resource)) {
     throw Object.assign(new Error("resource name is unsafe"), { code: "resource_lock_name_invalid" });
   }
-  const expected = resolve(workspaceRoot, "exports", ".locks", `${resource}.lock`);
+}
+
+export function resourceLockPath(workspaceRoot, resource) {
+  validateResource(resource);
+  const filename = resource.length <= LEGACY_RESOURCE_BASENAME_LIMIT
+    ? `${resource}.lock`
+    : `${resource.slice(0, HASHED_RESOURCE_PREFIX_LENGTH)}-${markerKey(resource)}.lock`;
+  return resolve(workspaceRoot, "exports", ".locks", filename);
+}
+
+function validateLockPath({ workspaceRoot, lockPath, resource }) {
+  const expected = resourceLockPath(workspaceRoot, resource);
   if (resolve(lockPath) !== expected) {
     throw Object.assign(new Error(`resource lock path must equal ${expected}`), { code: "resource_lock_path_invalid" });
   }
@@ -46,7 +60,17 @@ async function callHook(hooks, name, details) {
   if (typeof hooks?.[name] === "function") await hooks[name](details);
 }
 
-async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks }) {
+async function removeCandidateBestEffort(path, candidateCleanupImpl) {
+  try {
+    await candidateCleanupImpl(path, { force: true });
+  } catch {
+    // A UUID candidate is never reused. Once its canonical hard link exists,
+    // candidate debris cannot affect ownership and is reclaimed by the bounded
+    // dead-candidate collector after the publisher exits.
+  }
+}
+
+async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl }) {
   const lease = Object.freeze({
     schemaVersion: "1.0.0",
     leaseId: randomUUID(),
@@ -59,14 +83,17 @@ async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks }
   });
   const candidatePath = `${lockPath}.lease-candidate-${lease.leaseId}.json`;
   await writeExclusiveRecord(candidatePath, lease);
+  let publicationError;
   try {
     // link() publishes a fully written record and, unlike rename() on POSIX,
     // never replaces an existing destination. The candidate is on the same
     // volume as the canonical lock, including on Windows/NTFS.
     await link(candidatePath, lockPath);
-  } finally {
-    await rm(candidatePath, { force: true });
+  } catch (error) {
+    publicationError = error;
   }
+  await removeCandidateBestEffort(candidatePath, candidateCleanupImpl);
+  if (publicationError) throw publicationError;
   await callHook(hooks, "afterLeaseCreated", { lease });
   return lease;
 }
@@ -135,7 +162,11 @@ async function assertNoLiveLegacyReclaimer(lockPath) {
   // the very stale-observation race this protocol avoids.
 }
 
-async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observedLeaseId, hooks }) {
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
+}
+
+async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observedLeaseId, hooks, signal, candidateCleanupImpl }) {
   const marker = Object.freeze({
     schemaVersion: "1.0.0",
     reclaimId: randomUUID(),
@@ -148,15 +179,24 @@ async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observed
   const candidatePath = `${lockPath}.reclaim-candidate-${marker.reclaimId}.json`;
   const rootPath = reclaimRootPath(lockPath, observedLeaseId);
   const predecessors = [];
+  const visitedPaths = new Set();
+  const visitedReclaimIds = new Set();
   let targetPath = rootPath;
   await writeExclusiveRecord(candidatePath, marker);
+  let result;
+  let publicationError;
   try {
     for (;;) {
+      throwIfAborted(signal);
+      if (visitedPaths.has(targetPath)) {
+        throw resourceLocked("resource reclaim chain contains a cycle");
+      }
       await callHook(hooks, "beforeReclaimPermitPublish", {
         marker,
         path: targetPath,
         predecessor: predecessors.at(-1)?.marker ?? null
       });
+      throwIfAborted(signal);
       try {
         await link(candidatePath, targetPath);
       } catch (error) {
@@ -169,18 +209,28 @@ async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observed
         if (pidState(existing.pid) !== "dead") {
           throw resourceLocked("resource reclaim already in progress", { reclaim: existing });
         }
+        if (
+          predecessors.length >= MAX_RECLAIM_CHAIN_DEPTH ||
+          visitedReclaimIds.has(existing.reclaimId)
+        ) {
+          throw resourceLocked("resource reclaim chain is malformed or too deep", { reclaim: existing });
+        }
+        visitedPaths.add(targetPath);
+        visitedReclaimIds.add(existing.reclaimId);
         predecessors.push(Object.freeze({ marker: existing, path: targetPath }));
         targetPath = reclaimSuccessorPath(rootPath, existing);
         continue;
       }
       await callHook(hooks, "afterReclaimPermitPublished", { marker, path: targetPath, predecessors });
-      return Object.freeze({ marker, path: targetPath, predecessors: Object.freeze([...predecessors]) });
+      result = Object.freeze({ marker, path: targetPath, predecessors: Object.freeze([...predecessors]) });
+      break;
     }
-  } finally {
-    // This pathname contains a UUID and is never reused. Removing it cannot
-    // unlink another contender's record, even if publication or a hook fails.
-    await rm(candidatePath, { force: true });
+  } catch (error) {
+    publicationError = error;
   }
+  await removeCandidateBestEffort(candidatePath, candidateCleanupImpl);
+  if (publicationError) throw publicationError;
+  return result;
 }
 
 async function releaseReclaimPermit(permit, hooks) {
@@ -225,6 +275,12 @@ async function cleanupRetiredDebris({
   let removed = 0;
   let handle;
   try {
+    let currentLease;
+    try {
+      currentLease = JSON.parse(await readFile(lockPath, "utf8"));
+    } catch (error) {
+      currentLease = error.code === "ENOENT" ? null : undefined;
+    }
     handle = await opendir(directory);
     for await (const entry of handle) {
       if (scanned >= boundedScanLimit || removed >= boundedRemoveLimit) break;
@@ -235,13 +291,27 @@ async function cleanupRetiredDebris({
       const isUniqueCandidate =
         entry.name.startsWith(`${lockName}.lease-candidate-`) ||
         entry.name.startsWith(`${lockName}.reclaim-candidate-`);
-      if (!isEvidence && !isLegacyRetiredMarker && !isUniqueCandidate) continue;
+      const isImmutableReclaimNode =
+        entry.name.startsWith(`${lockName}.reclaim-`) &&
+        !entry.name.startsWith(`${lockName}.reclaim-candidate-`) &&
+        entry.name.endsWith(".json");
+      if (!isEvidence && !isLegacyRetiredMarker && !isUniqueCandidate && !isImmutableReclaimNode) continue;
       const path = join(directory, entry.name);
       const info = await stat(path).catch(() => null);
       if (!info || Date.now() - info.mtimeMs <= Math.max(0, retentionMs)) continue;
       if (isUniqueCandidate) {
         const candidate = await readLeaseRecord(path);
         if (pidState(candidate.pid) !== "dead") continue;
+      }
+      if (isImmutableReclaimNode) {
+        let reclaim;
+        try {
+          reclaim = await readReclaimMarker(path);
+        } catch {
+          continue;
+        }
+        if (pidState(reclaim.pid) !== "dead") continue;
+        if (currentLease === undefined || currentLease?.leaseId === reclaim.observedLeaseId) continue;
       }
       await rm(path, { force: true });
       removed += 1;
@@ -292,9 +362,10 @@ export async function acquireResourceLock({
   hooks,
   debrisRetentionMs,
   debrisScanLimit,
-  debrisRemoveLimit
+  debrisRemoveLimit,
+  candidateCleanupImpl = rm
 }) {
-  if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
+  throwIfAborted(signal);
   validateLockPath({ workspaceRoot, lockPath, resource });
   await mkdir(dirname(lockPath), { recursive: true });
   await cleanupRetiredDebris({
@@ -305,7 +376,7 @@ export async function acquireResourceLock({
     removeLimit: debrisRemoveLimit
   });
   try {
-    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks });
+    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
   }
@@ -320,7 +391,9 @@ export async function acquireResourceLock({
     ownerJobId,
     ownerStage,
     observedLeaseId: observed.leaseId,
-    hooks
+    hooks,
+    signal,
+    candidateCleanupImpl
   });
   try {
     const current = await readLeaseRecord(lockPath);
@@ -335,9 +408,9 @@ export async function acquireResourceLock({
     await releaseReclaimPermit(permit, hooks);
   }
 
-  if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
+  throwIfAborted(signal);
   try {
-    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks });
+    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl });
   } catch (error) {
     if (error.code === "EEXIST") {
       throw resourceLocked("resource acquired by another contender");

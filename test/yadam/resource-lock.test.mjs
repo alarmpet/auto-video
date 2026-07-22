@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { acquireResourceLock, releaseResourceLock } from "../../scripts/lib/pipeline/resource-lock.mjs";
 
@@ -30,6 +30,113 @@ function reclaimRootPath(lockPath, observedLeaseId) {
   const key = createHash("sha256").update(String(observedLeaseId)).digest("hex");
   return `${lockPath}.reclaim-${key}.json`;
 }
+
+function portableLockPath(workspaceRoot, resource) {
+  const prefix = resource.slice(0, 16);
+  const key = createHash("sha256").update(resource).digest("hex");
+  return join(workspaceRoot, "exports", ".locks", `${prefix}-${key}.lock`);
+}
+
+function reclaimSuccessorPath(rootPath, reclaimId) {
+  const key = createHash("sha256").update(String(reclaimId)).digest("hex");
+  return `${rootPath}.after-${key}.json`;
+}
+
+test("published lease ownership survives candidate cleanup failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-cleanup-failure-"));
+  const lockPath = join(dir, "exports", ".locks", "gpu.lock");
+  let cleanupAttempts = 0;
+  const lease = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "job-a",
+    ownerStage: "comfy",
+    candidateCleanupImpl: async () => {
+      cleanupAttempts += 1;
+      throw Object.assign(new Error("injected candidate cleanup failure"), { code: "EACCES" });
+    }
+  });
+
+  assert.equal(cleanupAttempts, 1);
+  assert.equal(JSON.parse(await readFile(lockPath, "utf8")).leaseId, lease.leaseId);
+  await releaseResourceLock(lease);
+  await assert.rejects(readFile(lockPath, "utf8"), error => error.code === "ENOENT");
+});
+
+test("published reclaim permit and successor lease survive candidate cleanup failures", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-permit-cleanup-failure-"));
+  const lockPath = await seedStaleLease(dir);
+  let cleanupAttempts = 0;
+  const lease = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "successor",
+    ownerStage: "recovery",
+    staleAfterMs: 1,
+    candidateCleanupImpl: async () => {
+      cleanupAttempts += 1;
+      throw Object.assign(new Error("injected candidate cleanup failure"), { code: "EACCES" });
+    }
+  });
+
+  assert.equal(cleanupAttempts, 3);
+  assert.equal(JSON.parse(await readFile(lockPath, "utf8")).leaseId, lease.leaseId);
+  await releaseResourceLock(lease);
+});
+
+test("128-character resources use portable collision-resistant paths and recover successors", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "resource-long-name-"));
+  const resourceA = `${"a".repeat(127)}b`;
+  const resourceB = `${"a".repeat(127)}c`;
+  const lockPathA = portableLockPath(dir, resourceA);
+  const lockPathB = portableLockPath(dir, resourceB);
+  assert.notEqual(lockPathA, lockPathB);
+  assert.ok(basename(reclaimSuccessorPath(reclaimRootPath(lockPathA, "stale-lease"), "dead-reclaimer")).length <= 255);
+
+  await mkdir(join(dir, "exports", ".locks"), { recursive: true });
+  await writeFile(lockPathA, `${JSON.stringify({
+    schemaVersion: "1.0.0",
+    leaseId: "stale-lease",
+    resource: resourceA,
+    ownerJobId: "crashed-job",
+    ownerStage: "crashed-stage",
+    pid: 2147483647,
+    acquiredAtMs: 0,
+    lockPath: lockPathA
+  })}\n`);
+  const rootPath = reclaimRootPath(lockPathA, "stale-lease");
+  await writeFile(rootPath, `${JSON.stringify({
+    schemaVersion: "1.0.0",
+    reclaimId: "dead-reclaimer",
+    observedLeaseId: "stale-lease",
+    ownerJobId: "dead-job",
+    ownerStage: "reclaim",
+    pid: 2147483647,
+    acquiredAtMs: 0
+  })}\n`);
+
+  const first = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath: lockPathA,
+    resource: resourceA,
+    ownerJobId: "successor",
+    ownerStage: "recovery",
+    staleAfterMs: 1
+  });
+  const second = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath: lockPathB,
+    resource: resourceB,
+    ownerJobId: "separate-resource",
+    ownerStage: "recovery"
+  });
+  assert.equal(first.resource, resourceA);
+  assert.equal(second.resource, resourceB);
+  await releaseResourceLock(first);
+  await releaseResourceLock(second);
+});
 
 test("one workspace GPU lease serializes different jobs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gpu-lock-"));
@@ -314,6 +421,142 @@ test("a freshly crashed reclaim owner is recovered without the lease timeout", a
   });
   assert.equal(lease.ownerJobId, "recovery-job");
   await assert.rejects(readFile(rootPath, "utf8"), error => error.code === "ENOENT");
+  await releaseResourceLock(lease);
+});
+
+test("reclaim traversal fails closed on cycles and observes cancellation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-cycle-"));
+  const lockPath = await seedStaleLease(dir);
+  const rootPath = reclaimRootPath(lockPath, "stale-lease");
+  const marker = {
+    schemaVersion: "1.0.0",
+    reclaimId: "cycle",
+    observedLeaseId: "stale-lease",
+    ownerJobId: "dead-reclaimer",
+    ownerStage: "reclaim",
+    pid: 2147483647,
+    acquiredAtMs: 0
+  };
+  await writeFile(rootPath, `${JSON.stringify(marker)}\n`);
+  await writeFile(reclaimSuccessorPath(rootPath, marker.reclaimId), `${JSON.stringify(marker)}\n`);
+
+  let observations = 0;
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: dir,
+      lockPath,
+      resource: "gpu",
+      ownerJobId: "cycle-contender",
+      ownerStage: "recovery",
+      staleAfterMs: 1,
+      hooks: {
+        afterReclaimMarkerObserved() {
+          observations += 1;
+          if (observations > 2) throw Object.assign(new Error("cycle was not bounded"), { code: "unbounded_cycle" });
+        }
+      }
+    }),
+    error => error.code === "resource_locked"
+  );
+  assert.ok(observations <= 2);
+
+  const cancelledDir = await mkdtemp(join(tmpdir(), "gpu-lock-cancel-"));
+  const cancelledPath = await seedStaleLease(cancelledDir);
+  const controller = new AbortController();
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: cancelledDir,
+      lockPath: cancelledPath,
+      resource: "gpu",
+      ownerJobId: "cancelled-contender",
+      ownerStage: "recovery",
+      staleAfterMs: 1,
+      signal: controller.signal,
+      hooks: {
+        beforeReclaimPermitPublish() { controller.abort(); }
+      }
+    }),
+    error => error.code === "cancelled"
+  );
+  assert.equal(JSON.parse(await readFile(cancelledPath, "utf8")).leaseId, "stale-lease");
+});
+
+test("reclaim traversal has a strict depth bound", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-depth-"));
+  const lockPath = await seedStaleLease(dir);
+  const rootPath = reclaimRootPath(lockPath, "stale-lease");
+  let targetPath = rootPath;
+  for (let index = 0; index < 33; index += 1) {
+    const reclaimId = `dead-${index}`;
+    await writeFile(targetPath, `${JSON.stringify({
+      schemaVersion: "1.0.0",
+      reclaimId,
+      observedLeaseId: "stale-lease",
+      ownerJobId: "dead-job",
+      ownerStage: "reclaim",
+      pid: 2147483647,
+      acquiredAtMs: 0
+    })}\n`);
+    targetPath = reclaimSuccessorPath(rootPath, reclaimId);
+  }
+
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: dir,
+      lockPath,
+      resource: "gpu",
+      ownerJobId: "depth-contender",
+      ownerStage: "recovery",
+      staleAfterMs: 1
+    }),
+    error => error.code === "resource_locked" && /too deep/.test(error.message)
+  );
+});
+
+test("orphan immutable reclaim nodes are cleaned with live-node and removal bounds", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-orphan-nodes-"));
+  const lockPath = join(dir, "exports", ".locks", "gpu.lock");
+  await mkdir(join(dir, "exports", ".locks"), { recursive: true });
+  const deadPaths = [];
+  for (let index = 0; index < 4; index += 1) {
+    const path = reclaimRootPath(lockPath, `retired-lease-${index}`);
+    deadPaths.push(path);
+    await writeFile(path, `${JSON.stringify({
+      schemaVersion: "1.0.0",
+      reclaimId: `dead-${index}`,
+      observedLeaseId: `retired-lease-${index}`,
+      ownerJobId: "dead-job",
+      ownerStage: "reclaim",
+      pid: 2147483647,
+      acquiredAtMs: 0
+    })}\n`);
+    await utimes(path, new Date(0), new Date(0));
+  }
+  const livePath = reclaimRootPath(lockPath, "live-observed-lease");
+  await writeFile(livePath, `${JSON.stringify({
+    schemaVersion: "1.0.0",
+    reclaimId: "live-node",
+    observedLeaseId: "live-observed-lease",
+    ownerJobId: "live-job",
+    ownerStage: "reclaim",
+    pid: process.pid,
+    acquiredAtMs: 0
+  })}\n`);
+  await utimes(livePath, new Date(0), new Date(0));
+
+  const lease = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "cleanup-job",
+    ownerStage: "cleanup-stage",
+    debrisRetentionMs: 0,
+    debrisScanLimit: 32,
+    debrisRemoveLimit: 2
+  });
+  const remainingDead = await Promise.all(deadPaths.map(path => readFile(path, "utf8").then(() => true, () => false)));
+  assert.equal(remainingDead.filter(Boolean).length, 2);
+  assert.equal(JSON.parse(await readFile(livePath, "utf8")).reclaimId, "live-node");
   await releaseResourceLock(lease);
 });
 
