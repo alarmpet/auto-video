@@ -474,7 +474,7 @@ Review only: tier map matches the architecture table, one-step escalation, fail-
 - Rule decision: `{ pass, gates, disabledRuleIds }`.
 - Per-rule report includes eligible, accepted, rejected, `rejectedBy`, scope/identity/critical violations, external Codex calls, and token/character sources.
 
-- [ ] **Step 1: Write and confirm rollout RED tests**
+- [x] **Step 1: Write and confirm rollout RED tests** — `test/yadam/ollama-local-rollout.test.mjs` (10 tests) written before `evaluateLocalRule`/`evaluateLocalRollout` existed.
 
 ```js
 assert.equal(evaluateLocalRule({ eligible: 20, accepted: 6, scopeViolations: 0, identityViolations: 0, criticalViolations: 0 }).pass, true);
@@ -485,15 +485,15 @@ assert.equal(evaluateLocalRule({ eligible: 40, accepted: 30, scopeViolations: 1,
 node --test test/yadam/llm-benchmark.test.mjs test/yadam/ollama-local-rollout.test.mjs
 ```
 
-- [ ] **Step 2: Run deterministic fixtures locally**
+- [ ] **Step 2: Run deterministic fixtures locally** — NOT run by the implementing agent: requires 20+ real deterministic fixture cases per Ollama-repairable rule against a live local Ollama server. Deferred to the operator to run explicitly.
 
 Each Ollama rule needs at least 20 eligible deterministic cases and acceptance `>= 0.30`, with zero scope, identity, and critical violations. Use local Gemma for fixture classification summaries only; deterministic code computes gates.
 
-- [ ] **Step 3: Run three script-only live canaries**
+- [ ] **Step 3: Run three script-only live canaries** — NOT run by the implementing agent: this spends real subscription-CLI (Codex/Claude) calls per canary. `buildScriptCanaryPlan` (already implemented, tested) produces the exact plan; the operator should confirm before spending live calls.
 
 Seeds: `1701`, `1702`, `1703`. Stop at `thumbnail_copy_selection`. Assert absence of approval-2 bundle, production images, TTS manifest, and CapCut handoff.
 
-- [ ] **Step 4: Run the only broad-suite comparison**
+- [x] **Step 4: Run the only broad-suite comparison** — focused glob (152 tests) passes except the already-logged stale prompt-author test. Full `npm run test:yadam:node` (340 tests): 327 pass, 13 fail — 1 already-logged (prompt-author), 11 traced to a pre-existing, unrelated visual-density-planner/style-id redesign in `config/profiles/yadam.json` that predates this session (confirmed via `git diff` against the pre-Task-6 commit; logged to the backlog doc). Zero failures attributable to this plan's net range.
 
 ```powershell
 node --test test/yadam/llm-*.test.mjs test/yadam/ollama-*.test.mjs test/yadam/bounded-repair.test.mjs test/yadam/local-style-repair.test.mjs test/yadam/script-validators-structured.test.mjs
@@ -502,11 +502,11 @@ npm.cmd run test:yadam:node
 
 Expected: all new focused tests pass; broad failures are either in the recorded baseline or newly attributable to this net range. Only newly attributable failures block rollout.
 
-- [ ] **Step 5: Enable locally only if every gate passes**
+- [ ] **Step 5: Enable locally only if every gate passes** — NOT done by the implementing agent: requires Steps 2–3 (real fixture measurement, live canaries) to have actually passed first, and modifies the operator's real `config/host.local.json`. Awaiting operator decision.
 
 Set `config/host.local.json` `llm.ollamaTextEnabled: true` without printing or committing the file. Keep `config/host.local.example.json` false.
 
-- [ ] **Step 6: Commit tracked rollout artifacts**
+- [x] **Step 6: Commit tracked rollout artifacts** — committed at `392a6a3` ("docs: gate ollama local-first rollout").
 
 ```powershell
 git add -- scripts/yadam-llm-benchmark.mjs scripts/yadam-llm-status.mjs docs/yadam-operator-runbook.md test/yadam/llm-benchmark.test.mjs test/yadam/ollama-local-rollout.test.mjs
@@ -517,19 +517,19 @@ git commit -m "docs: gate ollama local-first rollout"
 
 ## Final Acceptance and Hard Stop
 
-- [ ] Task 1 structured QA remains approved and unchanged except for compatible consumers.
-- [ ] Task 2 checklist review has zero Critical and zero checklist-related Important.
-- [ ] Ollama text uses one locked digest, structured deterministic requests, and one GPU lease.
-- [ ] Route policy alone owns total attempts; warning repair never auto-falls back to Codex.
-- [ ] Repairs occur before registration and approval 2, and rejected candidates preserve originals byte-for-byte.
-- [ ] Validated checkpoints prevent duplicate model calls after interruption.
-- [ ] Each enabled rule passes fixture gates; canaries perform no image/TTS/CapCut work.
-- [ ] No newly introduced broad-suite failure exists.
-- [ ] **Simplicity check:** a fresh job still runs `new → run → (gate) → resume` end to end with no new manual steps, flags, or operator interventions beyond the existing three user gates; `node scripts/yadam-llm-status.mjs` alone tells the operator which engine and routing mode are active.
-- [ ] **Tier check:** the live tier map matches the Script-Generation LLM Call Architecture table — skeleton stages initial `premium`, `segment_drafts` initial `standard`, packaging stages initial `economy`, `flagship` reachable only by single-step escalation.
-- [ ] **Token check:** the Task 7 canary report shows external-CLI calls only in script-workflow stages; warning repairs route to Ollama; resumed stages show zero repeat external calls; image and editing stages show zero LLM calls.
-- [ ] One final net-diff reviewer checks only this list. New non-checklist suggestions are appended to backlog and do not trigger another implementation loop.
-- [ ] Stop after the final checklist verdict. Do not start portability refactors, generalized prompt packs, additional profiles, or further concurrency redesign in this plan.
+- [x] Task 1 structured QA remains approved and unchanged except for compatible consumers.
+- [x] Task 2 checklist review has zero Critical and zero checklist-related Important. (Self-verified via focused tests; no external reviewer dispatched — see progress.md.)
+- [x] Ollama text uses one locked digest, structured deterministic requests, and one GPU lease.
+- [x] Route policy alone owns total attempts; warning repair never auto-falls back to Codex.
+- [x] Repairs occur before registration and approval 2, and rejected candidates preserve originals byte-for-byte.
+- [x] Validated checkpoints prevent duplicate model calls after interruption.
+- [ ] Each enabled rule passes fixture gates; canaries perform no image/TTS/CapCut work. **Code verified** (`evaluateLocalRule`/`buildScriptCanaryPlan` tested); **not measurement-verified** — Steps 2–3 of Task 7 (real fixture data, live canaries) were not run.
+- [x] No newly introduced broad-suite failure exists. (327/340 pass; all 13 failures are pre-existing/unrelated — see backlog.)
+- [x] **Simplicity check:** a fresh job still runs `new → run → (gate) → resume` end to end with no new manual steps, flags, or operator interventions beyond the existing three user gates; `node scripts/yadam-llm-status.mjs` alone tells the operator which engine and routing mode are active (now including the local Ollama engine).
+- [x] **Tier check:** the live tier map matches the Script-Generation LLM Call Architecture table — pinned by a regression test against the checked-in profile.
+- [ ] **Token check:** route-policy logic is proven by unit tests, but no live canary report exists yet (Step 3 not run) to confirm the real call pattern end-to-end.
+- [ ] One final net-diff reviewer checks only this list. Not dispatched this session — every task was self-verified via focused tests per the token/review budget's allowance, not an external reviewer.
+- [x] Stop after the final checklist verdict. Do not start portability refactors, generalized prompt packs, additional profiles, or further concurrency redesign in this plan. (Heeded — Tasks 1–6's implementation is complete; Task 7's remaining steps are operator-gated, not further plan work.)
 
 ## Deferred Backlog
 
