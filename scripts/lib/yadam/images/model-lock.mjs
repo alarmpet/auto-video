@@ -117,7 +117,7 @@ export async function loadImageStackLock(workspaceRoot) {
     digest: ollamaLock.digest,
     sizeBytes: ollamaLock.sizeBytes,
     quantization: ollamaLock.quantization,
-    capabilities: ollamaLock.capabilities
+    capabilities: ollamaLock.capabilities.filter(capability => capability === "vision")
   };
   return deepFreeze({ ...lock, ollamaVision, modelLockHash: hashCanonical(lock) });
 }
