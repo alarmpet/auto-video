@@ -61,9 +61,9 @@
 
 **Steps:**
 
-- [ ] **Step 1 (RED):** `autofixStyle(K_WEBTOON_STYLE_BLOCK_SLIM + ", setting: village lane")` 결과에 `biblical` 문구가 포함되지 않는지 검증하는 테스트 작성; `prepareFlowPrompt` 기본 tier 경유 테스트 및 compact-safe/ultra-safe 동작 유지 테스트 포함.
-- [ ] **Step 2 (GREEN):** 스타일 인지 regex를 `/biblical|scripture|historical|illustrative|webtoon|manhwa|illustration/i`로 확장하고, 스타일 미검출 시 자동 첨부 문구를 프로필 중립적 표현(`"figurative illustration style, non-photorealistic"`)으로 교체. `compact-safe` retry 문구도 동일하게 정리.
-- [ ] **Step 3:** `node --test test/yadam/prompt-safety.test.mjs` 실행 후 커밋: `fix: remove biblical style contamination from flow prompts`.
+- [x] **Step 1 (RED):** `autofixStyle(K_WEBTOON_STYLE_BLOCK_SLIM + ", setting: village lane")` 결과에 `biblical` 문구가 포함되지 않는지 검증하는 테스트 작성; `prepareFlowPrompt` 기본 tier 경유 테스트 및 compact-safe/ultra-safe 동작 유지 테스트 포함.
+- [x] **Step 2 (GREEN):** 스타일 인지 regex를 `/biblical|scripture|historical|illustrative|webtoon|manhwa|illustration/i`로 확장하고, 스타일 미검출 시 자동 첨부 문구를 프로필 중립적 표현(`"figurative illustration style, non-photorealistic"`)으로 교체. `compact-safe` retry 문구도 동일하게 정리.
+- [x] **Step 3:** `node --test test/yadam/prompt-safety.test.mjs` 실행 후 커밋: `fix: remove biblical style contamination from flow prompts`.
 
 ---
 
