@@ -132,3 +132,125 @@ test("codexRepairEffort selects medium once then high once for a route-policy-bu
   assert.throws(() => codexRepairEffort(3), err => err.code === "llm_policy_repair_attempt_invalid");
   assert.throws(() => codexRepairEffort(0), err => err.code === "llm_policy_repair_attempt_invalid");
 });
+
+const OPUS_CLASS_MODEL = "claude-opus-4-8";
+const SONNET_CLASS_MODEL = "claude-sonnet-5";
+
+const tieredProfile = {
+  llmPolicy: {
+    mode: "adaptive",
+    tiers: {
+      economy: { reasoningEffort: "low", models: { "claude-cli": SONNET_CLASS_MODEL } },
+      standard: { reasoningEffort: "medium", models: { "claude-cli": SONNET_CLASS_MODEL } },
+      premium: { reasoningEffort: "high", models: { "claude-cli": OPUS_CLASS_MODEL } },
+      flagship: { reasoningEffort: "ultra", models: { "claude-cli": OPUS_CLASS_MODEL } }
+    },
+    stages: {
+      concept_options: { initialTier: "premium", maxTier: "flagship", maxAttempts: 2 },
+      segment_drafts: { initialTier: "standard", maxTier: "premium", maxAttempts: 2 },
+      script_plan: { initialTier: "economy", maxTier: "standard", maxAttempts: 2 }
+    }
+  }
+};
+
+function tieredHostConfig(engineId) {
+  return {
+    llm: {
+      fallbackOrder: [engineId],
+      engines: {
+        "codex-cli": {
+          model: "gpt-5.6-sol",
+          capabilities: { models: ["gpt-5.6-sol"], reasoningEfforts: ["low", "medium", "high", "ultra"] }
+        },
+        "claude-cli": {
+          model: null,
+          capabilities: { models: [OPUS_CLASS_MODEL, SONNET_CLASS_MODEL], reasoningEfforts: ["low", "medium", "high", "ultra"] }
+        }
+      }
+    }
+  };
+}
+
+function resolve(stageId, engineId = "codex-cli") {
+  return resolveStagePolicy({ stageId, profile: tieredProfile, hostConfig: tieredHostConfig(engineId) });
+}
+
+test("the architecture tier map: skeleton stages start premium, segment_drafts starts standard, packaging starts economy", () => {
+  assert.equal(resolve("concept_options").tier, "premium");
+  assert.equal(resolve("concept_options").reasoningEffort, "high");
+  assert.equal(resolve("segment_drafts").tier, "standard");
+  assert.equal(resolve("script_plan").tier, "economy");
+});
+
+test("flagship is reachable only by escalating one step from premium, never as an initial tier", () => {
+  const policy = resolve("concept_options");
+  const escalated = nextAttempt({ policy, previousAttempt: { attempt: 1, tier: "premium", engineId: policy.engineId }, failureClass: "quality_gate" });
+  assert.equal(escalated.tier, "flagship");
+  assert.equal(escalated.reasoningEffort, "ultra");
+});
+
+test("per-engine tier model resolution: claude-cli gets Opus-class for premium, Sonnet-class for economy", () => {
+  assert.equal(resolve("concept_options", "claude-cli").model, OPUS_CLASS_MODEL);
+  assert.equal(resolve("script_plan", "claude-cli").model, SONNET_CLASS_MODEL);
+});
+
+test("an escalation re-resolves the model for the new tier, not just the reasoning effort", () => {
+  const mixedTiers = structuredClone(tieredProfile);
+  mixedTiers.llmPolicy.tiers.flagship.models["claude-cli"] = "claude-opus-4-9-preview";
+  const policy = resolveStagePolicy({ stageId: "concept_options", profile: mixedTiers, hostConfig: tieredHostConfig("claude-cli") });
+  const escalated = nextAttempt({ policy, previousAttempt: { attempt: 1, tier: "premium", engineId: policy.engineId }, failureClass: "quality_gate" });
+  assert.equal(policy.model, OPUS_CLASS_MODEL);
+  assert.equal(escalated.model, "claude-opus-4-9-preview");
+});
+
+test("tier.models takes priority over a stage-level model override and the engine default", () => {
+  // premium's tier.models["claude-cli"] is OPUS_CLASS_MODEL; a conflicting
+  // stage-level override must be ignored entirely, not merely a fallback.
+  const withStageModel = structuredClone(tieredProfile);
+  withStageModel.llmPolicy.stages.concept_options.model = SONNET_CLASS_MODEL;
+  const policy = resolveStagePolicy({ stageId: "concept_options", profile: withStageModel, hostConfig: tieredHostConfig("claude-cli") });
+  assert.equal(policy.model, OPUS_CLASS_MODEL);
+
+  // Remove the tier pin: the stage-level override should now take effect.
+  const withoutTierPin = structuredClone(withStageModel);
+  delete withoutTierPin.llmPolicy.tiers.premium.models["claude-cli"];
+  const fallenBack = resolveStagePolicy({ stageId: "concept_options", profile: withoutTierPin, hostConfig: tieredHostConfig("claude-cli") });
+  assert.equal(fallenBack.model, SONNET_CLASS_MODEL);
+});
+
+test("an unverified tier-pinned model fails closed rather than silently falling back", () => {
+  const unverified = structuredClone(tieredProfile);
+  unverified.llmPolicy.tiers.premium.models["claude-cli"] = "claude-9.9-unverified";
+  assert.throws(
+    () => resolveStagePolicy({ stageId: "concept_options", profile: unverified, hostConfig: tieredHostConfig("claude-cli") }),
+    err => err.code === "llm_policy_model_unsupported"
+  );
+});
+
+test("the checked-in yadam profile matches the Script-Generation LLM Call Architecture table", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const realProfile = JSON.parse(await readFile("config/profiles/yadam.json", "utf8"));
+  const stages = realProfile.llmPolicy.stages;
+
+  assert.ok("flagship" in realProfile.llmPolicy.tiers, "flagship tier must exist for skeleton-stage escalation");
+  assert.equal(realProfile.llmPolicy.tiers.flagship.reasoningEffort, "ultra");
+
+  for (const skeletonStage of ["concept_options", "story_bible", "episode_outline"]) {
+    assert.equal(stages[skeletonStage].initialTier, "premium", `${skeletonStage} must start premium`);
+    assert.equal(stages[skeletonStage].maxTier, "flagship", `${skeletonStage} may escalate to flagship`);
+  }
+  for (const bulkStage of ["segment_drafts", "segment_repair", "final_review"]) {
+    assert.equal(stages[bulkStage].initialTier, "standard", `${bulkStage} must start standard`);
+    assert.equal(stages[bulkStage].maxTier, "premium", `${bulkStage} may escalate to premium`);
+    assert.equal(stages[bulkStage].maxAttempts, 2, `${bulkStage} must allow exactly one escalation step`);
+  }
+  for (const packagingStage of ["script_plan", "approval_1_bundle", "final_script_qa", "thumbnail_plan"]) {
+    assert.equal(stages[packagingStage].initialTier, "economy", `${packagingStage} must start economy`);
+    assert.equal(stages[packagingStage].maxTier, "standard", `${packagingStage} may escalate to standard`);
+  }
+
+  // No stage may start at flagship — it is reachable only by escalation.
+  for (const stageConfig of Object.values(stages)) {
+    assert.notEqual(stageConfig.initialTier, "flagship", "flagship must never be an initial tier");
+  }
+});

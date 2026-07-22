@@ -17,6 +17,27 @@
     "instructionSourcePolicy": "absent-or-profile-pinned",
     "instructionSourcePins": {}
   },
+  "llmPolicy": {
+    "mode": "baseline",
+    "tiers": {
+      "economy": { "reasoningEffort": "low", "models": { "claude-cli": "claude-sonnet-5" } },
+      "standard": { "reasoningEffort": "medium", "models": { "claude-cli": "claude-sonnet-5" } },
+      "premium": { "reasoningEffort": "high", "models": { "claude-cli": "claude-opus-4-8" } },
+      "flagship": { "reasoningEffort": "ultra", "models": { "claude-cli": "claude-opus-4-8" } }
+    },
+    "stages": {
+      "concept_options": { "initialTier": "premium", "maxTier": "flagship", "maxAttempts": 2 },
+      "approval_1_bundle": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "story_bible": { "initialTier": "premium", "maxTier": "flagship", "maxAttempts": 2 },
+      "script_plan": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "episode_outline": { "initialTier": "premium", "maxTier": "flagship", "maxAttempts": 2 },
+      "segment_drafts": { "initialTier": "standard", "maxTier": "premium", "maxAttempts": 2 },
+      "segment_repair": { "initialTier": "standard", "maxTier": "premium", "maxAttempts": 2 },
+      "final_script_qa": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "thumbnail_plan": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "final_review": { "initialTier": "standard", "maxTier": "premium", "maxAttempts": 2 }
+    }
+  },
   "scriptQa": {
     "dialogueRatioMin": 0.35,
     "endingRepeatLimit": 3,
@@ -62,7 +83,8 @@
   },
   "visual": {
     "stackId": "yadam-sdxl-ipadapter-v1",
-    "styleId": "yadam-color-manhwa-v1",
+    "styleId": "yadam-k-webtoon-v1",
+    "legacyStyleId": "yadam-color-manhwa-v1",
     "sceneWidth": 1024,
     "sceneHeight": 576,
     "referenceWidth": 768,
@@ -77,9 +99,18 @@
     "referenceSteps": 28,
     "sceneSteps": 24,
     "ipAdapter": { "preset": "PLUS FACE (portraits)", "weightType": "standard", "weight": 0.8, "start": 0, "end": 0.85 },
-    "intro": { "endSeconds": 60, "minSlotSeconds": 5, "maxSlotSeconds": 7, "targetSlotSeconds": 6 },
-    "body": { "minSlotSeconds": 20, "maxSlotSeconds": 40, "targetSlotSeconds": 30 },
-    "maxSlots": 260,
+    "planner": "narrative-density-v1",
+    "budgetMode": "absolute",
+    "legacyUniformBody30s": false,
+    "minSlots": 40,
+    "maxSlots": 60,
+    "intro": { "endSeconds": 90, "minSlotSeconds": 12, "maxSlotSeconds": 25, "targetSlotSeconds": 16 },
+    "body": { "minSlotSeconds": 60, "maxSlotSeconds": 240, "targetSlotSeconds": 120 },
+    "shortTailMergeBelow": 60,
+    "legacyIntro": { "endSeconds": 60, "minSlotSeconds": 5, "maxSlotSeconds": 7, "targetSlotSeconds": 6 },
+    "legacyBody": { "minSlotSeconds": 20, "maxSlotSeconds": 40, "targetSlotSeconds": 30 },
+    "legacyMinSlots": 1,
+    "legacyMaxSlots": 260,
     "qa": { "contextMin": 7, "identityMin": 6, "eraWardrobeMin": 7, "colorStyleMin": 7, "sourceColorPixelRatioMin": 0.1, "repairAttempts": 1 }
   },
   "video": {

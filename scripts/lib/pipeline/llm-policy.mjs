@@ -1,7 +1,7 @@
 import { hashCanonical } from "./canonical-json.mjs";
 
 const RETRYABLE = new Set(["schema_validation", "quality_gate", "timeout", "quota_or_auth", "engine_unavailable"]);
-const TIERS = ["economy", "standard", "premium"];
+const TIERS = ["economy", "standard", "premium", "flagship"];
 
 function policyError(code, message, details = {}) {
   const error = new Error(message);
@@ -44,7 +44,9 @@ export function resolveStagePolicy({ stageId, profile, hostConfig }) {
   const engine = engines[engineId];
   if (!tier || !engine) throw policyError("llm_policy_invalid", `Incomplete LLM policy for ${stageKey}`);
 
-  const model = stage.model || engine.model;
+  // Resolution order: the tier's per-engine pin, then a stage-level override,
+  // then the engine's own default model.
+  const model = tier.models?.[engineId] || stage.model || engine.model;
   const efforts = engine.capabilities?.reasoningEfforts || [];
   const models = engine.capabilities?.models || [];
   if (!model || !models.includes(model)) {
@@ -73,9 +75,13 @@ export function nextAttempt({ policy, previousAttempt, failureClass }) {
   const maximum = TIERS.indexOf(policy.maxTier);
   if (current < 0 || maximum < 0 || current >= maximum) return null;
   const tier = TIERS[current + 1];
-  const reasoningEffort = policy.tiers[tier]?.reasoningEffort;
+  const tierConfig = policy.tiers[tier];
+  const reasoningEffort = tierConfig?.reasoningEffort;
   if (!policy.capabilities.reasoningEfforts.includes(reasoningEffort)) return null;
-  return { attempt: previousAttempt.attempt + 1, tier, engineId: policy.engineId, model: policy.model, reasoningEffort };
+  // Escalating a tier only changes reasoning effort; re-resolve the engine's
+  // model too in case the new tier pins a different one for this engine.
+  const model = tierConfig?.models?.[policy.engineId] || policy.model;
+  return { attempt: previousAttempt.attempt + 1, tier, engineId: policy.engineId, model, reasoningEffort };
 }
 
 export function resolveAttemptSettings(policy, attemptCount = 1) {
