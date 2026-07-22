@@ -83,6 +83,35 @@ test("smart quote closing imbalances locate the first unmatched closing quote", 
   assert.equal(violation.message, "Smart quotes mismatch: open 1 vs close 2");
 });
 
+test("smart quote opening imbalances locate the last unmatched opening regardless of encounter order", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "\u201dClosing appears first." },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "\u201cFirst opening." },
+    { segmentId: "segment-03", sceneId: "ep01-s003", sourceText: "\u201cLast unmatched opening." }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+  const violation = result.violations.find(row => row.checkId === "quote_pair");
+
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "quote_pair",
+    segmentId: "segment-03",
+    sceneId: "ep01-s003",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+  assert.equal(violation.message, "Smart quotes mismatch: open 2 vs close 1");
+});
+
+test("CRLF meta lines use their actual delimiter widths when locating repeated sentences", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "A.\r\nA.\r\nA.\r\n[meta]" }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+  const violation = result.violations.find(row => row.checkId === "meta");
+
+  assert.equal(violation.sentenceIndex, 3);
+  assert.match(violation.message, /Line 4/u);
+});
+
 test("sentence locations preserve unpunctuated newline lines and legacy punctuation splitting", () => {
   const result = performSceneChecks([
     {
@@ -186,6 +215,23 @@ test("a narration block spanning scenes is reported on the later scene", () => {
     { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "Alpha." },
     { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "Bravo." }
   ], { ...SCRIPT_QA, dialogueRatioMin: 0, narrationBlockMax: 10 });
+
+  const violation = result.violations.find(row => row.checkId === "narration_block");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "narration_block",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+});
+
+test("narration overflow on a canonical separator resolves to the next scene", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "AAAAA" },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "B" }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0, narrationBlockMax: 5 });
 
   const violation = result.violations.find(row => row.checkId === "narration_block");
   assert.deepEqual({ ...violation, message: undefined }, {

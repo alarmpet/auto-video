@@ -319,6 +319,18 @@ function buildRenderedSceneIndex(scenes) {
       if (!scene) return null;
       const sourceOffset = offset - scene.renderedStart;
       return { scene, sentenceIndex: sentenceIndexAt(scene.sentences, sourceOffset) };
+    },
+    actionableLocationAt(offset) {
+      const exact = this.locationAt(offset);
+      if (exact) return exact;
+
+      // Canonical separators still count toward legacy thresholds. When a
+      // threshold lands on one, attribute it to the next non-empty source;
+      // only fall back to the previous source when there is no next source.
+      const next = indexedScenes.find(candidate => candidate.renderedStart >= offset && candidate.renderedEnd > candidate.renderedStart);
+      if (next) return this.locationAt(next.renderedStart);
+      const previous = indexedScenes.findLast(candidate => candidate.renderedEnd <= offset && candidate.renderedEnd > candidate.renderedStart);
+      return previous ? this.locationAt(previous.renderedEnd - 1) : null;
     }
   };
 }
@@ -371,23 +383,17 @@ function endingFor(sentence, endings) {
 }
 
 function quotePairMismatches(text) {
-  const smartOpens = (text.match(/“/gu) || []).length;
-  const smartCloses = (text.match(/”/gu) || []).length;
+  const smartOpenOffsets = Array.from(text.matchAll(/“/gu), match => match.index);
+  const smartCloseOffsets = Array.from(text.matchAll(/”/gu), match => match.index);
+  const smartOpens = smartOpenOffsets.length;
+  const smartCloses = smartCloseOffsets.length;
   const standardQuotes = Array.from(text.matchAll(/"/gu), match => match.index);
-  const unmatchedSmartOpens = [];
-  const unmatchedSmartCloses = [];
-
-  for (const match of text.matchAll(/[“”]/gu)) {
-    if (match[0] === "“") unmatchedSmartOpens.push(match.index);
-    else if (unmatchedSmartOpens.length) unmatchedSmartOpens.pop();
-    else unmatchedSmartCloses.push(match.index);
-  }
 
   const mismatches = [];
   if (smartOpens !== smartCloses) {
     mismatches.push({
       message: `Smart quotes mismatch: open ${smartOpens} vs close ${smartCloses}`,
-      offset: unmatchedSmartCloses[0] ?? unmatchedSmartOpens.at(-1) ?? 0
+      offset: smartOpens > smartCloses ? smartOpenOffsets.at(-1) : smartCloseOffsets[0]
     });
   }
   if (standardQuotes.length % 2 !== 0) {
@@ -427,13 +433,15 @@ export function performSceneChecks(scenes, scriptQa = {}) {
 
   const meta = [];
   indexedScenes.forEach(scene => {
-    const lines = String(scene.sourceText || "").split(/\r?\n/u);
-    let offset = 0;
-    lines.forEach((line, lineIndex) => {
+    const sourceText = String(scene.sourceText || "");
+    let lineIndex = 0;
+    for (const match of sourceText.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)) {
+      if (!match[0] && match.index === sourceText.length) break;
+      const line = match[0].replace(/(?:\r\n|\r|\n)$/u, "");
       const message = checkMeta(line).violations[0];
-      if (message) meta.push(makeViolation("meta", scene, sentenceIndexAt(scene.sentences, offset), message.replace("Line 1", `Line ${lineIndex + 1}`)));
-      offset += line.length + 1;
-    });
+      if (message) meta.push(makeViolation("meta", scene, sentenceIndexAt(scene.sentences, match.index), message.replace("Line 1", `Line ${lineIndex + 1}`)));
+      lineIndex += 1;
+    }
   });
   checks.push(buildCheck("meta", meta));
 
@@ -480,7 +488,8 @@ export function performSceneChecks(scenes, scriptQa = {}) {
     if (trimmed.length > config.narrationBlockMax) {
       const trimmedStart = block.length - block.trimStart().length;
       const violationOffset = renderedBlockStart + trimmedStart + config.narrationBlockMax;
-      narrationBlock.push(makeRenderedViolation("narration_block", renderedIndex, violationOffset, `Narration block ${renderedBlockIndex + 1} exceeds ${config.narrationBlockMax} characters: ${trimmed.length} chars`));
+      const location = renderedIndex.actionableLocationAt(violationOffset);
+      narrationBlock.push(makeViolation("narration_block", location?.scene ?? null, location?.sentenceIndex ?? null, `Narration block ${renderedBlockIndex + 1} exceeds ${config.narrationBlockMax} characters: ${trimmed.length} chars`));
     }
     renderedBlockIndex += 1;
   };
