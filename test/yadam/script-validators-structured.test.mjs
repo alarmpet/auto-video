@@ -94,6 +94,33 @@ test("a later narration block identifies its own first sentence", () => {
   assert.equal(violation.sentenceIndex, 2);
 });
 
+test("time redundancy detects a rendered cross-scene match and localizes the later occurrence", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "첫 장면 끝의 삼 년" },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "3년이 시작하는 다음 장면." }
+  ], SCRIPT_QA);
+  const violation = result.violations.find(row => row.checkId === "time_redundancy");
+
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "time_redundancy",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+  assert.match(violation.message, /within 200 chars/u);
+});
+
+test("time redundancy excludes rendered cross-scene matches beyond its configured window", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "삼 년" },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: `${"가".repeat(200)} 3년.` }
+  ], SCRIPT_QA);
+
+  assert.equal(result.violations.some(row => row.checkId === "time_redundancy"), false);
+});
+
 test("legacy wrapper preserves the original check order and dialogue exclusion", () => {
   const result = performAllChecks('"같은 대사입니다."\n"같은 대사입니다."\n문장입니다.');
 

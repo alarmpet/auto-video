@@ -363,7 +363,14 @@ export function performSceneChecks(scenes, scriptQa = {}) {
     return { gateStatus: legacy.gateStatus, checks, violations: checks.flatMap(check => check.violations) };
   }
   const config = { ...LEGACY_SCRIPT_QA, ...scriptQa };
-  const indexedScenes = (scenes || []).map(scene => ({ ...scene, sentences: indexSentences(scene.sourceText) }));
+  const sceneRows = scenes || [];
+  let renderedOffset = 0;
+  const indexedScenes = sceneRows.map((scene, sceneIndex) => {
+    const sourceText = String(scene.sourceText || "");
+    const indexedScene = { ...scene, sourceText, sentences: indexSentences(sourceText), renderedOffset };
+    renderedOffset += sourceText.length + (sceneIndex < sceneRows.length - 1 ? 2 : 0);
+    return indexedScene;
+  });
   const allText = indexedScenes.map(scene => scene.sourceText || "").join("\n\n");
   const flattened = indexedScenes.flatMap(scene => scene.sentences.map((sentence, sentenceIndex) => ({ scene, sentence, sentenceIndex })));
   const checks = [];
@@ -502,15 +509,15 @@ export function performSceneChecks(scenes, scriptQa = {}) {
     indexedScenes.forEach(scene => group.forEach(term => {
       let offset = String(scene.sourceText || "").indexOf(term);
       while (offset !== -1) {
-        occurrences.push({ scene, term, offset });
+        occurrences.push({ scene, term, offset, renderedOffset: scene.renderedOffset + offset });
         offset = String(scene.sourceText || "").indexOf(term, offset + 1);
       }
     }));
-    occurrences.sort((left, right) => left.scene.ordinal - right.scene.ordinal || left.offset - right.offset);
+    occurrences.sort((left, right) => left.renderedOffset - right.renderedOffset);
     for (let index = 1; index < occurrences.length; index += 1) {
       const previous = occurrences[index - 1];
       const current = occurrences[index];
-      const distance = previous.scene === current.scene ? current.offset - previous.offset : Infinity;
+      const distance = current.renderedOffset - previous.renderedOffset;
       if (distance < config.timeRedundancyWindowChars) timeRedundancy.push(makeViolation("time_redundancy", current.scene, sentenceIndexAt(current.scene.sentences, current.offset), `Time redundancy: "${previous.term}" and "${current.term}" within ${config.timeRedundancyWindowChars} chars`));
     }
   }
