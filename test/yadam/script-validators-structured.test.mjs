@@ -53,10 +53,8 @@ test("local violations retain the sentence where they occur", () => {
     }
   ], SCRIPT_QA);
 
-  for (const checkId of ["meta", "quote_pair"]) {
-    const violation = result.violations.find(row => row.checkId === checkId);
-    assert.equal(violation.sentenceIndex, 2, `${checkId} must identify the third sentence`);
-  }
+  assert.equal(result.violations.find(row => row.checkId === "meta")?.sentenceIndex, 2);
+  assert.equal(result.violations.find(row => row.checkId === "quote_pair")?.sentenceIndex, 3);
 });
 
 test("quote pair violations locate their own unmatched quote types across sentences", () => {
@@ -85,13 +83,75 @@ test("smart quote closing imbalances locate the first unmatched closing quote", 
   assert.equal(violation.message, "Smart quotes mismatch: open 1 vs close 2");
 });
 
-test("a later narration block identifies its own first sentence", () => {
+test("sentence locations preserve unpunctuated newline lines and legacy punctuation splitting", () => {
+  const result = performSceneChecks([
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sourceText: "甲\n둘째.漢字? 셋째!"
+    }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+  const violations = result.violations.filter(row => row.checkId === "hanja");
+
+  assert.deepEqual(violations.map(({ sentenceIndex, message }) => ({ sentenceIndex, message })), [
+    { sentenceIndex: 0, message: "Hanja character: 甲" },
+    { sentenceIndex: 1, message: "Hanja character: 漢" },
+    { sentenceIndex: 1, message: "Hanja character: 字" }
+  ]);
+});
+
+test("newline-delimited narration without punctuation retains indexes for affected checks", () => {
+  const result = performSceneChecks([
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sourceText: "첫째습니다\n둘째습니다\n셋째습니다"
+    }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0, endings: ["습니다"] });
+
+  assert.equal(result.violations.find(row => row.checkId === "seumnida_3")?.sentenceIndex, 2);
+  assert.equal(result.violations.find(row => row.checkId === "ending_repeat")?.sentenceIndex, 2);
+});
+
+test("quote pairs may open and close across canonical scene boundaries", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "“Smart begins.\n\"Standard begins." },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "Smart ends”\nStandard ends.\"" }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+
+  assert.equal(result.violations.some(row => row.checkId === "quote_pair"), false);
+});
+
+test("unmatched rendered quote types map to their actual scene and legacy sentence", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "First sentence. “Smart opening continues" },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "Second sentence. Standard trailing.\"" }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0 });
+  const violations = result.violations.filter(row => row.checkId === "quote_pair");
+
+  assert.deepEqual(violations.map(({ segmentId, sceneId, sentenceIndex, message }) => ({ segmentId, sceneId, sentenceIndex, message })), [
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sentenceIndex: 1,
+      message: "Smart quotes mismatch: open 1 vs close 0"
+    },
+    {
+      segmentId: "segment-02",
+      sceneId: "ep01-s002",
+      sentenceIndex: 1,
+      message: "Standard quotes are odd: 1"
+    }
+  ]);
+});
+
+test("a later narration block identifies its exact legacy-split sentence", () => {
   const result = performSceneChecks([
     { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: '첫째. "대사입니다." 둘째 문장입니다.' }
   ], { ...SCRIPT_QA, narrationBlockMax: 5 });
   const violation = result.violations.find(row => row.checkId === "narration_block");
 
-  assert.equal(violation.sentenceIndex, 2);
+  assert.equal(violation.sentenceIndex, 1);
 });
 
 test("time redundancy detects a rendered cross-scene match and localizes the later occurrence", () => {
@@ -133,6 +193,24 @@ test("a narration block spanning scenes is reported on the later scene", () => {
     segmentId: "segment-02",
     sceneId: "ep01-s002",
     sentenceIndex: 0,
+    severity: "warning",
+    message: undefined
+  });
+});
+
+test("a spanning narration block localizes the first excess character in the middle scene", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "AAAA" },
+    { segmentId: "segment-02", sceneId: "ep01-s002", sourceText: "One. Two." },
+    { segmentId: "segment-03", sceneId: "ep01-s003", sourceText: "CCCC" }
+  ], { ...SCRIPT_QA, dialogueRatioMin: 0, narrationBlockMax: 11 });
+
+  const violation = result.violations.find(row => row.checkId === "narration_block");
+  assert.deepEqual({ ...violation, message: undefined }, {
+    checkId: "narration_block",
+    segmentId: "segment-02",
+    sceneId: "ep01-s002",
+    sentenceIndex: 1,
     severity: "warning",
     message: undefined
   });

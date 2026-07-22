@@ -263,19 +263,35 @@ const CHECK_NAMES = {
 function indexSentences(sourceText) {
   const text = String(sourceText || "");
   const sentences = [];
-  const matcher = /[^.!?\n]+(?:[.!?]+|$)/gu;
-  let match;
-  while ((match = matcher.exec(text))) {
-    const value = match[0].trim();
-    if (!value) continue;
-    sentences.push({ text: value, start: match.index, end: matcher.lastIndex });
+  const delimiter = /(?<=[.!?])\s+|\n+/gu;
+  let sentenceStart = 0;
+
+  const appendSentence = sentenceEnd => {
+    const raw = text.slice(sentenceStart, sentenceEnd);
+    const value = raw.trim();
+    if (!value) return;
+    const leadingWhitespace = raw.length - raw.trimStart().length;
+    sentences.push({
+      text: value,
+      start: sentenceStart + leadingWhitespace,
+      end: sentenceStart + leadingWhitespace + value.length
+    });
+  };
+
+  for (const match of text.matchAll(delimiter)) {
+    appendSentence(match.index);
+    sentenceStart = match.index + match[0].length;
   }
+  appendSentence(text.length);
   return sentences;
 }
 
 function sentenceIndexAt(sentences, offset) {
   const index = sentences.findIndex(sentence => offset >= sentence.start && offset < sentence.end);
-  return index === -1 ? Math.max(0, sentences.findIndex(sentence => sentence.start >= offset)) : index;
+  if (index !== -1) return index;
+  const followingIndex = sentences.findIndex(sentence => sentence.start >= offset);
+  if (followingIndex !== -1) return followingIndex;
+  return sentences.length ? sentences.length - 1 : null;
 }
 
 function buildRenderedSceneIndex(scenes) {
@@ -421,13 +437,8 @@ export function performSceneChecks(scenes, scriptQa = {}) {
   });
   checks.push(buildCheck("meta", meta));
 
-  const quotePairs = [];
-  indexedScenes.forEach(scene => {
-    const text = String(scene.sourceText || "");
-    quotePairMismatches(text).forEach(({ message, offset }) => {
-      quotePairs.push(makeViolation("quote_pair", scene, sentenceIndexAt(scene.sentences, offset), message));
-    });
-  });
+  const quotePairs = quotePairMismatches(allText).map(({ message, offset }) =>
+    makeRenderedViolation("quote_pair", renderedIndex, offset, message));
   checks.push(buildCheck("quote_pair", quotePairs));
 
   const endingRepeat = [];
@@ -467,8 +478,8 @@ export function performSceneChecks(scenes, scriptQa = {}) {
     const block = allText.slice(renderedBlockStart, renderedBlockEnd);
     const trimmed = block.trim();
     if (trimmed.length > config.narrationBlockMax) {
-      let violationOffset = renderedBlockEnd - 1;
-      while (violationOffset >= renderedBlockStart && /\s/u.test(allText[violationOffset])) violationOffset -= 1;
+      const trimmedStart = block.length - block.trimStart().length;
+      const violationOffset = renderedBlockStart + trimmedStart + config.narrationBlockMax;
       narrationBlock.push(makeRenderedViolation("narration_block", renderedIndex, violationOffset, `Narration block ${renderedBlockIndex + 1} exceeds ${config.narrationBlockMax} characters: ${trimmed.length} chars`));
     }
     renderedBlockIndex += 1;
