@@ -158,7 +158,22 @@ export async function cancelOwnedAsset({ jobDir, assetId, client, now }) {
   return { status: "cancelled", action };
 }
 
-export async function writeImageAssetManifest({ jobDir, jobId, approval, referenceSet, renderPlan, assets, visualQaReportHash }) {
+/**
+ * @param {object} args
+ * @param {"comfyui"|"google-flow"|"mock"} [args.provider] — omit or comfyui → legacy 1.0.0 comfy shape when assets have workflow fields
+ * @param {"1.0.0"|"1.1.0"} [args.schemaVersion]
+ */
+export async function writeImageAssetManifest({
+  jobDir,
+  jobId,
+  approval,
+  referenceSet,
+  renderPlan,
+  assets,
+  visualQaReportHash,
+  provider,
+  schemaVersion
+}) {
   const assetIds = new Set();
   const slotIds = new Set();
   for (const asset of assets) {
@@ -189,16 +204,18 @@ export async function writeImageAssetManifest({ jobDir, jobId, approval, referen
     throw Object.assign(new Error(`Manifest must have exactly one thumbnail-background with slotId 'thumbnail-background'`), { code: "manifest_thumbnail_invalid" });
   }
 
-  const manifest = {
-    schemaVersion: "1.0.0",
-    jobId,
-    approvalRevisionPath: approval.approvalRevisionPath,
-    approvedArtifactSetHash: approval.approvedArtifactSetHash,
-    referenceSetPath: referenceSet.referenceSetPath,
-    referenceSetHash: referenceSet.referenceSetHash,
-    renderPlanPath: "render-plan.json",
-    renderPlanHash: renderPlan.sha256 || hashCanonical(renderPlan),
-    assets: assets.map(a => ({
+  const resolvedProvider = provider || "comfyui";
+  const isWebUi = resolvedProvider === "google-flow" || resolvedProvider === "mock";
+  const resolvedSchema = schemaVersion || (isWebUi ? "1.1.0" : "1.0.0");
+
+  if (isWebUi && resolvedSchema === "1.0.0") {
+    throw Object.assign(new Error("web UI image providers require schemaVersion 1.1.0"), {
+      code: "manifest_schema_provider_mismatch"
+    });
+  }
+
+  const mappedAssets = assets.map(a => {
+    const base = {
       assetId: a.assetId,
       visualSlotId: a.visualSlotId,
       purpose: a.purpose,
@@ -208,17 +225,49 @@ export async function writeImageAssetManifest({ jobDir, jobId, approval, referen
       height: a.height,
       compiledRequestPath: a.compiledRequestPath,
       compiledRequestHash: a.compiledRequestHash,
-      workflowPath: a.workflowPath,
-      workflowHash: a.workflowHash,
-      checkpointHash: a.checkpointHash,
       referenceSetHash: a.referenceSetHash,
-      seed: a.seed,
       generationAttempt: a.generationAttempt,
       repairAttemptUsed: a.repairAttemptUsed,
       qaPath: a.qaPath,
       qaHash: a.qaHash,
       qaStatus: "pass"
-    }))
+    };
+    if (isWebUi) {
+      if (!a.providerEvidencePath || !a.providerEvidenceHash) {
+        throw Object.assign(
+          new Error(`Flow/mock asset missing providerEvidence: ${a.assetId}`),
+          { code: "manifest_missing_provider_evidence" }
+        );
+      }
+      // Never copy workflow/seed fields — forbids dummy Comfy hashes
+      return {
+        ...base,
+        providerEvidencePath: a.providerEvidencePath,
+        providerEvidenceHash: a.providerEvidenceHash,
+        ...(a.flowAccountSlotId ? { flowAccountSlotId: a.flowAccountSlotId } : {}),
+        ...(a.promptSafetyTier ? { promptSafetyTier: a.promptSafetyTier } : {})
+      };
+    }
+    return {
+      ...base,
+      workflowPath: a.workflowPath,
+      workflowHash: a.workflowHash,
+      checkpointHash: a.checkpointHash,
+      seed: a.seed
+    };
+  });
+
+  const manifest = {
+    schemaVersion: resolvedSchema,
+    ...(resolvedSchema === "1.1.0" ? { provider: resolvedProvider } : {}),
+    jobId,
+    approvalRevisionPath: approval.approvalRevisionPath,
+    approvedArtifactSetHash: approval.approvedArtifactSetHash,
+    referenceSetPath: referenceSet.referenceSetPath,
+    referenceSetHash: referenceSet.referenceSetHash,
+    renderPlanPath: "render-plan.json",
+    renderPlanHash: renderPlan.sha256 || hashCanonical(renderPlan),
+    assets: mappedAssets
   };
 
   const schemaPath = join(process.cwd(), "schemas/yadam/image-asset-manifest.schema.json");
@@ -232,7 +281,7 @@ export async function writeImageAssetManifest({ jobDir, jobId, approval, referen
     logicalRole: "yadam.image.asset-manifest",
     path: "assets/asset-manifest.json",
     sha256: output.sha256,
-    schemaVersion: "1.0.0",
+    schemaVersion: resolvedSchema,
     producerStage: "GENERATING_PRODUCTION_IMAGES",
     gateStatus: "pass",
     dependencyHashes: {

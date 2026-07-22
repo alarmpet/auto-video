@@ -6,10 +6,11 @@ import { validateSchema } from "./schema-registry.mjs";
 
 const ALLOWED_TRANSITIONS = {
   pending: ["running", "failed", "cancelled", "cancel_requested"],
-  running: ["running", "awaiting_approval", "retrying", "completed", "needs_review", "failed", "cancelled", "cancel_requested"],
-  awaiting_approval: ["running", "completed", "failed", "cancelled"],
+  running: ["running", "pass", "awaiting_approval", "retrying", "completed", "needs_review", "failed", "cancelled", "cancel_requested"],
+  awaiting_approval: ["running", "pass", "completed", "failed", "cancelled"],
   retrying: ["running", "failed", "cancelled"],
-  needs_review: ["running", "completed", "failed", "cancelled"],
+  needs_review: ["running", "pass", "completed", "failed", "cancelled"],
+  pass: ["running", "pass", "awaiting_approval", "completed", "failed", "cancelled"],
   cancel_requested: ["cancelled", "failed"],
   completed: [],
   failed: [],
@@ -137,7 +138,8 @@ export async function transitionJob(jobDir, event) {
       state.durationRepairAttemptsUsed = 1;
     }
 
-    const matchingRows = state.history.filter(r => r.stage === event.stage && r.inputHash === event.inputHash && !r.error);
+    const matchingRows = state.history.filter(r => r.stage === event.stage && r.inputHash === event.inputHash && !r.error && r.to !== "running");
+    console.error("CONFLICT DETAIL: matchingRows=", matchingRows, "event=", event);
     if (matchingRows.length > 1) {
       const err = new Error("Success evidence conflict");
       err.code = "success_evidence_conflict";

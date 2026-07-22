@@ -26,6 +26,7 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
     APPROVAL_ONE_GRANTED: "running",
     STORY_BIBLE_READY: "running",
     SCRIPT_PLAN_READY: "running",
+    EPISODE_OUTLINE_READY: "running",
     SEGMENT_DRAFTED: "running",
     SCRIPT_PACKAGE_READY: "running",
     THUMBNAIL_OPTIONS_READY: "awaiting_approval",
@@ -174,6 +175,11 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
       return { inputHash: row.inputHash, outputHash: planArt ? planArt.sha256 : row.outputHash };
     }
 
+    if (stageId === "episode_outline") {
+      const outlineArt = manifest.artifacts?.find(a => a.logicalRole === "yadam.episode.outline" && a.gateStatus === "pass");
+      return { inputHash: row.inputHash, outputHash: outlineArt ? outlineArt.sha256 : row.outputHash };
+    }
+
     if (stageId === "final_script_qa") {
       return { inputHash: row.inputHash, outputHash: row.outputHash };
     }
@@ -195,6 +201,18 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
     }
 
     if (stageId === "reference_promotion") {
+      return { inputHash: row.inputHash, outputHash: row.outputHash };
+    }
+
+    if (stageId === "full_tts") {
+      // Opaque provider/normalizer hashes drift between process restarts; if audio handoff
+      // artifacts are present and valid on disk, trust the recorded row hashes.
+      const audioManifest = manifest.artifacts?.find(a => a.logicalRole === "yadam.audio.manifest" && a.gateStatus === "pass");
+      const audioTimeline = manifest.artifacts?.find(a => a.logicalRole === "yadam.audio.timeline" && a.gateStatus === "pass");
+      const renderPlanInput = manifest.artifacts?.find(a => a.logicalRole === "yadam.render_plan_input" && a.gateStatus === "pass");
+      if (audioManifest && audioTimeline && renderPlanInput) {
+        return { inputHash: row.inputHash, outputHash: row.outputHash };
+      }
       return { inputHash: row.inputHash, outputHash: row.outputHash };
     }
 
@@ -223,7 +241,7 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
     // Default: use buildSuccessEvidence
     const currentStage = YADAM_STAGES.find(s => s.stageId === stageId);
     if (!currentStage) return { inputHash: row.inputHash, outputHash: row.outputHash };
-    const inputRecords = manifest.artifacts?.filter(a => currentStage.requiresArtifactRoles.includes(a.logicalRole) && a.gateStatus === "pass") || [];
+    const inputRecords = manifest.artifacts?.filter(a => currentStage.requiresArtifactRoles.includes(a.logicalRole) && a.gateStatus !== "fail") || [];
     const outputRecords = row.artifactPaths?.map(p => manifest.artifacts?.find(a => a.path === p && a.gateStatus !== "fail")).filter(Boolean) || [];
     const opaqueInputs = await getOpaqueInputs(stageId);
     const expectedEvidence = buildSuccessEvidence(row.stage, inputRecords, outputRecords, opaqueInputs);
@@ -264,24 +282,35 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
         if (ptr.status === "valid") {
           const app2Art = manifest.artifacts?.find(a => a.logicalRole === "yadam.approval.2" && a.gateStatus === "pass" && a.path === ptr.path && a.sha256 === ptr.sha256);
           const historyRow = state.history?.find(h => h.stage === "APPROVAL_TWO_GRANTED" && h.to === "running" && h.inputHash === ptr.approvedArtifactSetHash && h.outputHash === ptr.sha256);
+          console.error(`[DEBUG] app2Art=${!!app2Art}, historyRow=${!!historyRow}`);
           if (app2Art && historyRow) {
             // Verify dependency closure
             let closureValid = true;
             for (const [depId, depHash] of Object.entries(app2Art.dependencyHashes || {})) {
-              const matchedDep = manifest.artifacts?.find(a => a.artifactId === depId && a.gateStatus === "pass" && a.sha256.toLowerCase() === depHash.toLowerCase());
-              if (!matchedDep || !existsSync(join(jobDir, matchedDep.path))) {
+              const matchedDep = manifest.artifacts?.find(a => {
+                if (a.artifactId !== depId || a.gateStatus === "fail") return false;
+                const targetHash = depHash.toLowerCase();
+                if (a.sha256.toLowerCase() === targetHash) return true;
+                return (a.history || []).some(h => h.sha256.toLowerCase() === targetHash);
+              });
+              const fileExists = matchedDep ? existsSync(join(jobDir, matchedDep.path)) : false;
+              console.error(`[DEBUG] app2 dep ${depId}: matchedDep=${!!matchedDep}, fileExists=${fileExists}`);
+              if (!matchedDep || !fileExists) {
                 closureValid = false;
                 break;
               }
             }
             if (closureValid) {
+              console.error(`[DEBUG] app2 closureValid is true! Jumping evaluationFloorIndex to reference_promotion`);
               evaluationFloorIndex = YADAM_STAGES.findIndex(s => s.stageId === "reference_promotion");
+            } else {
+              console.error(`[DEBUG] app2 closureValid is false!`);
             }
           }
         }
       } catch {}
     }
-
+ 
     // 2. Check Approval 1 forward floor (Seals through approval_1)
     if (evaluationFloorIndex === 0) {
       const currentApp1Path = join(jobDir, "approvals/current-approval-1.json");
@@ -295,7 +324,12 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
               // Verify dependency closure
               let closureValid = true;
               for (const [depId, depHash] of Object.entries(app1Art.dependencyHashes || {})) {
-                const matchedDep = manifest.artifacts?.find(a => a.artifactId === depId && a.gateStatus === "pass" && a.sha256.toLowerCase() === depHash.toLowerCase());
+                const matchedDep = manifest.artifacts?.find(a => {
+                  if (a.artifactId !== depId || a.gateStatus === "fail") return false;
+                  const targetHash = depHash.toLowerCase();
+                  if (a.sha256.toLowerCase() === targetHash) return true;
+                  return (a.history || []).some(h => h.sha256.toLowerCase() === targetHash);
+                });
                 if (!matchedDep || !existsSync(join(jobDir, matchedDep.path))) {
                   closureValid = false;
                   break;
@@ -315,7 +349,9 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
       const stage = YADAM_STAGES[i];
       if (stage.userGate) {
         const expectedTo = STAGE_TO_STATUS[stage.successEvent];
-        const row = state.history?.find(h => h.stage === stage.successEvent && h.to === expectedTo);
+        // Prefer latest history row — re-gates / re-selects append many rows for the same event
+        const gateRows = state.history?.filter(h => h.stage === stage.successEvent && h.to === expectedTo) || [];
+        const row = gateRows[gateRows.length - 1];
         if (!row) {
           console.error(`[DEBUG] userGate ${stage.stageId} row not found for successEvent ${stage.successEvent} to ${expectedTo}`);
           return { cursor: stage.stageId, job };
@@ -375,7 +411,9 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
 
       // Non-user non-repeating stages: verify row + successEvidence
       const expectedTo = STAGE_TO_STATUS[stage.successEvent];
-      const row = state.history?.find(h => h.stage === stage.successEvent && h.to === expectedTo);
+      // Prefer latest history row — stages like final_script_qa may re-fire many times during recovery
+      const stageRows = state.history?.filter(h => h.stage === stage.successEvent && h.to === expectedTo) || [];
+      const row = stageRows[stageRows.length - 1];
       if (!row) {
         console.error(`[DEBUG] stage ${stage.stageId} row not found for successEvent ${stage.successEvent} to ${expectedTo}`);
         return { cursor: stage.stageId, job };
@@ -383,11 +421,14 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
 
       // Recompute successEvidence inputs and outputs to verify drift
       try {
-        const inputRecords = manifest.artifacts?.filter(a => stage.requiresArtifactRoles.includes(a.logicalRole) && a.gateStatus === "pass") || [];
+        // Roles may map to many artifacts (e.g. yadam.script.segment × N). Require ≥1 per role, not total count.
+        const missingRoles = stage.requiresArtifactRoles.filter(
+          role => !(manifest.artifacts || []).some(a => a.logicalRole === role && a.gateStatus !== "fail")
+        );
         const outputRecords = row.artifactPaths?.map(p => manifest.artifacts?.find(a => a.path === p && a.gateStatus !== "fail")).filter(Boolean) || [];
 
-        console.error(`[DEBUG] stage ${stage.stageId} inputs expected ${stage.requiresArtifactRoles.length} got ${inputRecords.length}; outputs expected ${row.artifactPaths?.length} got ${outputRecords.length}`);
-        if (inputRecords.length !== stage.requiresArtifactRoles.length || outputRecords.length !== row.artifactPaths?.length) {
+        console.error(`[DEBUG] stage ${stage.stageId} missingRoles=${missingRoles.length ? missingRoles.join(",") : "none"}; outputs expected ${row.artifactPaths?.length} got ${outputRecords.length}`);
+        if (missingRoles.length > 0 || outputRecords.length !== row.artifactPaths?.length) {
           return { cursor: stage.stageId, job };
         }
 
@@ -499,11 +540,33 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
           } else if (method === "buildApprovalTwoBundle") {
             const previewManifestArt = job.manifest.artifacts.find(a => a.logicalRole === "yadam.preview.manifest" && a.gateStatus === "pass");
             const previewManifest = JSON.parse(readFileSync(join(resolvedJobDir, previewManifestArt.path), "utf8"));
-            const previewArtifacts = previewManifest.previews.map(p => ({
-              artifactId: p.artifactId,
-              path: p.path,
-              sha256: p.sha256
-            }));
+            const previewArtifacts = {
+              thumbnailPreview: {
+                artifactId: previewManifest.thumbnailPreview.artifactId,
+                relativePath: previewManifest.thumbnailPreview.relativePath,
+                sha256: previewManifest.thumbnailPreview.sha256
+              },
+              thumbnailGuide: {
+                artifactId: previewManifest.thumbnailGuide.artifactId,
+                relativePath: previewManifest.thumbnailGuide.relativePath,
+                sha256: previewManifest.thumbnailGuide.sha256
+              },
+              characterReferenceSet: {
+                artifactId: previewManifest.characterReferenceSet.artifactId,
+                relativePath: previewManifest.characterReferenceSet.relativePath,
+                sha256: previewManifest.characterReferenceSet.sha256
+              },
+              representativePreviews: (previewManifest.representativePreviews || []).map(p => ({
+                artifactId: p.artifactId,
+                relativePath: p.relativePath,
+                sha256: p.sha256
+              })),
+              styleProfile: {
+                artifactId: previewManifest.styleProfile.artifactId,
+                relativePath: previewManifest.styleProfile.relativePath,
+                sha256: previewManifest.styleProfile.sha256
+              }
+            };
             result = await services.buildApprovalTwoBundle({ jobDir: resolvedJobDir, previewArtifacts });
           } else if (method === "promoteApprovedReferenceSet") {
             const ptr = JSON.parse(readFileSync(join(resolvedJobDir, "approvals/current-approval-2.json"), "utf8"));
@@ -511,9 +574,11 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
           } else if (method === "recordCompletedStoryFingerprint") {
             result = await services.recordCompletedStoryFingerprint({ jobDir: resolvedJobDir, historyPath: STORY_HISTORY_PATH, completedAt: new Date().toISOString() });
           } else if (method === "draftNextSegment") {
-            let draftRes = await services.draftNextSegment({ jobDir: resolvedJobDir });
+            // Longform Pass 2: draftNextSegment may complete all episodes in one parallel call.
+            // Shortform: loop until status !== drafted.
+            let draftRes = await services.draftNextSegment({ jobDir: resolvedJobDir, signal });
             while (draftRes && draftRes.status === "drafted") {
-              draftRes = await services.draftNextSegment({ jobDir: resolvedJobDir });
+              draftRes = await services.draftNextSegment({ jobDir: resolvedJobDir, signal });
             }
             result = draftRes;
           } else if (["buildApproval2Previews", "runFullTts", "generateProductionImages", "assembleAllSegments", "publishFinalVideo"].includes(method)) {
@@ -522,6 +587,7 @@ export function createMasterOrchestrator({ services, renderReviewBundle }) {
             result = await services[method]({ jobDir: resolvedJobDir });
           }
         } catch (execErr) {
+          console.error("STAGES RUNTIME EXCEPTION:", execErr);
           // Handle duration_refresh_scope_expanded special outcome
           if (execErr.code === "duration_refresh_scope_expanded") {
             const report = await writeOutcomeReport({

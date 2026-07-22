@@ -65,8 +65,9 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
       await writeFile(filePath, JSON.stringify(content));
       const sha = sha256Bytes(readFileSync(filePath));
       const manifest = JSON.parse(readFileSync(join(jobDir, "artifact-manifest.json"), "utf8"));
-      manifest.artifacts.push({
-        artifactId: `mock-${logicalRole.replaceAll(".", "-")}`,
+      const artifactId = `mock-${logicalRole.replaceAll(".", "-")}`;
+      const entry = {
+        artifactId,
         logicalRole,
         path: filename,
         sha256: sha,
@@ -76,9 +77,12 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
         dependencyHashes: {},
         dependencyKinds: {},
         dependencyOwners: {}
-      });
+      };
+      const existingIdx = manifest.artifacts.findIndex(a => a.path === filename || a.artifactId === artifactId);
+      if (existingIdx >= 0) manifest.artifacts[existingIdx] = entry;
+      else manifest.artifacts.push(entry);
       writeFileSync(join(jobDir, "artifact-manifest.json"), JSON.stringify(manifest, null, 2));
-      return { artifactId: `mock-${logicalRole.replaceAll(".", "-")}`, logicalRole, path: filename, sha256: sha };
+      return { artifactId, logicalRole, path: filename, sha256: sha };
     }
 
     // Helper to transition state correctly
@@ -103,6 +107,9 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
       } else if (stageId === "script_plan") {
         inputHash = getArtHash("yadam.story.bible");
         outputHash = getArtHash("yadam.script.plan");
+      } else if (stageId === "episode_outline") {
+        inputHash = getArtHash("yadam.script.plan");
+        outputHash = getArtHash("yadam.episode.outline");
       } else if (stageId === "final_script_qa") {
         inputHash = getArtHash("yadam.script.plan");
         outputHash = getArtHash("yadam.script.scenes");
@@ -188,6 +195,24 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
         });
       },
 
+      buildEpisodeOutline: async ({ jobDir }) => {
+        calls.push("buildEpisodeOutline");
+        const eoRec = await registerMockArtifact(jobDir, "yadam.episode.outline", "planning/episode-outline.json", {
+          schemaVersion: "1.0.0",
+          skipped: true,
+          episodes: []
+        });
+        await transitionMockStage({
+          jobDir,
+          stageId: "episode_outline",
+          successEvent: "EPISODE_OUTLINE_READY",
+          toStatus: "running",
+          inputs: ["yadam.script.plan", "yadam.story.bible"],
+          outputs: [eoRec]
+        });
+        return { status: "skipped" };
+      },
+
       draftNextSegment: async ({ jobDir }) => {
         calls.push("draftNextSegment");
         draftCount++;
@@ -196,7 +221,7 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
           
           await transitionMockStage({
             jobDir, stageId: "segment_drafts", successEvent: "SEGMENT_DRAFTED", toStatus: "running",
-            inputs: ["yadam.script.plan", "yadam.story.bible"], outputs: [segRec]
+            inputs: ["yadam.script.plan", "yadam.story.bible", "yadam.episode.outline"], outputs: [segRec]
           });
           return { status: "drafted", remainingSegments: 0 };
         } else {
@@ -227,19 +252,31 @@ test("Full E2E Mock Orchestrator lifecycle run", async () => {
 
       buildApproval2Previews: async ({ jobDir }) => {
         calls.push("buildApproval2Previews");
-        const prevRec = await registerMockArtifact(jobDir, "yadam.preview.manifest", "previews/preview-manifest.json", { schemaVersion: "1.0.0", previews: [] });
+        const stub = { artifactId: "mock-preview-stub", relativePath: "previews/stub.png", sha256: "c".repeat(64) };
+        const prevRec = await registerMockArtifact(jobDir, "yadam.preview.manifest", "previews/preview-manifest.json", {
+          schemaVersion: "1.0.0",
+          thumbnailPreview: stub,
+          thumbnailGuide: stub,
+          characterReferenceSet: stub,
+          styleProfile: stub,
+          representativePreviews: [stub]
+        });
+        // also register guide role used by approval_2_bundle requires
+        await registerMockArtifact(jobDir, "yadam.thumbnail.guide", "previews/thumbnail-guide.json", stub);
         await transitionMockStage({
           jobDir, stageId: "approval_2_previews", successEvent: "APPROVAL_TWO_PREVIEWS_READY", toStatus: "pass",
           inputs: ["yadam.scene.plan", "yadam.thumbnail.plan", "yadam.thumbnail.selection", "yadam.story.bible"], outputs: [prevRec]
         });
       },
 
-      buildApprovalTwoBundle: async ({ jobDir }) => {
+      buildApprovalTwoBundle: async ({ jobDir, previewArtifacts }) => {
         calls.push("buildApprovalTwoBundle");
         // Register required items before bundle
         await registerMockArtifact(jobDir, "yadam.script.qa", "script/qa-report.json");
         await registerMockArtifact(jobDir, "yadam.coverage.script", "script/coverage-report.json");
-        await registerMockArtifact(jobDir, "yadam.thumbnail.guide", "planning/thumbnail-guide.json");
+        if (!previewArtifacts) {
+          await registerMockArtifact(jobDir, "yadam.thumbnail.guide", "planning/thumbnail-guide.json");
+        }
 
         const bundle2Rec = await registerMockArtifact(jobDir, "yadam.approval.2.bundle", "approvals/approval-2-bundle.json");
 

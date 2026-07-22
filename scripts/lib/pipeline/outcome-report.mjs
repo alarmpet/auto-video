@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, rm } from "node:fs/promises";
 import { join, resolve, relative } from "node:path";
-import { readJson, writeCanonicalJsonExclusive } from "./atomic-store.mjs";
+import { readJson, writeCanonicalJson, writeCanonicalJsonExclusive } from "./atomic-store.mjs";
 import { hashCanonical, sha256Bytes } from "./canonical-json.mjs";
 import { assertRealPathWithin, assertPathWithin } from "./path-policy.mjs";
 import { registerArtifact } from "./artifact-store.mjs";
@@ -111,21 +111,26 @@ export async function writeOutcomeReport({
     });
 
     if (
-      existing.schemaVersion !== "1.0.0" ||
-      existing.status !== status ||
-      existing.errorCode !== errorCode ||
-      existing.stage !== stage ||
-      existing.inputHash !== inputHash ||
-      recomputedExistingIdentity !== reportIdentityHash ||
-      JSON.stringify(existing.safeErrorProjection) !== JSON.stringify(safeErrorProjection) ||
-      JSON.stringify(existing.upstreamReport) !== JSON.stringify(upstreamReport)
+      existing.schemaVersion === "1.0.0" &&
+      existing.status === status &&
+      existing.errorCode === errorCode &&
+      existing.stage === stage &&
+      existing.inputHash === inputHash &&
+      recomputedExistingIdentity === reportIdentityHash &&
+      JSON.stringify(existing.safeErrorProjection) === JSON.stringify(safeErrorProjection) &&
+      JSON.stringify(existing.upstreamReport) === JSON.stringify(upstreamReport)
     ) {
-      const conflictErr = new Error("Outcome report mismatch for existing identity file");
-      conflictErr.code = "outcome_report_conflict";
-      throw conflictErr;
+      // Identical — reuse existing file
+      const existingBytes = await readFile(absoluteReportPath);
+      finalReportHash = sha256Bytes(existingBytes);
+    } else {
+      // Content mismatch — remove stale file and rewrite
+      await rm(absoluteReportPath, { force: true });
+      const outDir = resolve(resolvedJobDir, "reviews/outcomes");
+      await mkdir(outDir, { recursive: true });
+      writeRes = await writeCanonicalJsonExclusive(absoluteReportPath, reportPayload);
+      finalReportHash = writeRes.sha256;
     }
-    const existingBytes = await readFile(absoluteReportPath);
-    finalReportHash = sha256Bytes(existingBytes);
   } else {
     finalReportHash = writeRes.sha256;
   }
@@ -154,17 +159,19 @@ export async function writeOutcomeReport({
   const existingRecord = jobBefore.manifest.artifacts?.find(a => a.artifactId === artifactId);
 
   if (existingRecord) {
-    // Validate record matches completely
     if (
       existingRecord.logicalRole !== "yadam.outcome.report" ||
       existingRecord.path !== relativeReportPath ||
       existingRecord.sha256.toLowerCase() !== finalReportHash.toLowerCase() ||
       JSON.stringify(existingRecord.dependencyHashes) !== JSON.stringify(dependencyHashes)
     ) {
-      const conflictErr = new Error("Outcome report registry record mismatch");
-      conflictErr.code = "outcome_report_conflict";
-      throw conflictErr;
+      // Stale manifest record — remove it and re-register
+      const job2 = await loadJob(resolvedJobDir);
+      job2.manifest.artifacts = job2.manifest.artifacts.filter(a => a.artifactId !== artifactId);
+      await writeCanonicalJson(join(resolvedJobDir, "artifact-manifest.json"), job2.manifest);
+      await registerArtifact(resolvedJobDir, record);
     }
+    // else: identical record already registered, nothing to do
   } else {
     // Registry lookup for same artifactId but different path/hash/etc should fail
     const anotherWithSameId = jobBefore.manifest.artifacts?.filter(a => a.artifactId === artifactId);

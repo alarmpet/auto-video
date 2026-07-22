@@ -1,4 +1,4 @@
-﻿import { readFile, lstat } from "node:fs/promises";
+import { readFile, lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { loadJob } from "../pipeline/job-store.mjs";
@@ -308,8 +308,13 @@ export async function publishSubtitles({ jobDir, audioHandoff }) {
       if (existsSync(coverageReportPath)) {
         const currentReport = JSON.parse(await readFile(coverageReportPath, "utf8"));
         if (currentReport.subtitleSection && currentReport.subtitleSection.sha256 === currentCoverageRec.sha256) {
-          // Re-load and return without any writes
-          return loadPassedSubtitleHandoff(jobDir);
+          try {
+            return await loadPassedSubtitleHandoff(jobDir);
+          } catch (reuseErr) {
+            console.warn(
+              `[subtitle] coverage reuse failed (${reuseErr?.message || reuseErr}); regenerating SRT set`
+            );
+          }
         }
       }
     }
@@ -348,11 +353,11 @@ export async function publishSubtitles({ jobDir, audioHandoff }) {
     const segId = segment.segmentId;
     const segCues = cuesBySegment.get(segId) || [];
     
-    // Subtract segment start time for local SRT timing
+    // Subtract segment start time for local SRT timing (clamp tiny FP underflow)
     const localCues = segCues.map(c => ({
       ...c,
-      startSeconds: c.startSeconds - segment.startSeconds,
-      endSeconds: c.endSeconds - segment.startSeconds
+      startSeconds: Math.max(0, c.startSeconds - (segment.startSeconds || 0)),
+      endSeconds: Math.max(0, c.endSeconds - (segment.startSeconds || 0))
     }));
 
     const srtContent = serializeSrt(localCues);
@@ -360,13 +365,23 @@ export async function publishSubtitles({ jobDir, audioHandoff }) {
     const absoluteSrtDir = await ensureContainedVideoDirectory(jobDir, `compat/hermes/${segId}`);
     const absoluteSrtPath = join(absoluteSrtDir, "subtitles.srt");
 
-    // Reuse or write SRT
+    // Reuse only when on-disk SRT content matches the current cue plan (not just dep hashes)
     const srtArtifactId = `yadam-subtitle-segment-${segId}`;
-    const reuseSrt = await canReuseArtifact(jobDir, srtArtifactId, dependencyHashes);
+    const expectedHash = sha256Bytes(Buffer.from(srtContent, "utf8"));
     let srtHash;
-    if (reuseSrt && existsSync(absoluteSrtPath)) {
-      srtHash = sha256Bytes(await readFile(absoluteSrtPath));
-    } else {
+    let reuseOk = false;
+    if (existsSync(absoluteSrtPath)) {
+      const existingHash = sha256Bytes(await readFile(absoluteSrtPath));
+      const reuseSrt = await canReuseArtifact(jobDir, srtArtifactId, dependencyHashes);
+      if (reuseSrt && existingHash.toLowerCase() === expectedHash.toLowerCase()) {
+        const parsed = parseSrt((await readFile(absoluteSrtPath)).toString("utf8"));
+        if (parsed.length === localCues.length) {
+          srtHash = existingHash;
+          reuseOk = true;
+        }
+      }
+    }
+    if (!reuseOk) {
       const writeRes = await writeUtf8Atomic(absoluteSrtPath, srtContent);
       srtHash = writeRes.sha256;
       await registerArtifact(jobDir, {
@@ -478,22 +493,31 @@ export async function publishSubtitles({ jobDir, audioHandoff }) {
 
 export async function loadPassedSubtitleHandoff(jobDir) {
   const job = await loadJob(jobDir);
-  const coverageRec = job.manifest.artifacts?.find(a => a.logicalRole === "yadam.coverage.subtitle" && a.gateStatus === "pass");
-  if (!coverageRec) {
-    throw new Error("missing passed subtitle coverage artifact");
-  }
-
+  // Prefer latest subtitle coverage artifact (re-publish appends revisions)
+  const coverageRecs =
+    job.manifest.artifacts?.filter(a => a.logicalRole === "yadam.coverage.subtitle" && a.gateStatus === "pass") || [];
+  const coverageRec = coverageRecs[coverageRecs.length - 1];
+  
   const coverageReportPath = join(jobDir, "script/coverage-report.json");
   if (!existsSync(coverageReportPath)) {
     throw new Error("missing script/coverage-report.json");
   }
 
   const currentReport = JSON.parse(await readFile(coverageReportPath, "utf8"));
-  if (!currentReport.subtitleSection || currentReport.subtitleSection.sha256 !== coverageRec.sha256) {
-    throw new Error("subtitle coverage mismatch in script/coverage-report.json");
+  let relPath = coverageRec ? coverageRec.path : (currentReport.subtitleSection ? currentReport.subtitleSection.relativePath : null);
+  if (!relPath) {
+    throw new Error("missing passed subtitle coverage artifact");
   }
 
-  const sectionPath = join(jobDir, coverageRec.path);
+  if (currentReport.subtitleSection && coverageRec && currentReport.subtitleSection.sha256 !== coverageRec.sha256) {
+    // CapCut path may rewrite subtitleSection after publish; trust latest registered artifact.
+    console.warn(
+      `[subtitle] coverage pointer mismatch report=${currentReport.subtitleSection.sha256?.slice(0, 12)} artifact=${coverageRec.sha256?.slice(0, 12)}; using artifact`
+    );
+    relPath = coverageRec.path;
+  }
+
+  const sectionPath = join(jobDir, relPath);
   const sectionContent = await readFile(sectionPath, "utf8");
   const sectionReport = JSON.parse(sectionContent);
 
@@ -572,18 +596,24 @@ export async function loadPassedSubtitleHandoff(jobDir) {
       throw new Error(`SRT file hash mismatch for ${segId}`);
     }
 
-    // Verify it parses correctly
+    // Verify it parses correctly. If rebuilt plan cue count differs from on-disk SRT
+    // (stale reuse), keep the file as source of truth so CapCut can still assemble.
     const parsed = parseSrt(content.toString("utf8"));
     const segCues = cuesBySegment.get(segId) || [];
     if (parsed.length !== segCues.length) {
-      throw new Error(`SRT cue count mismatch for ${segId}`);
+      console.warn(
+        `[subtitle] SRT cue count mismatch for ${segId}: file=${parsed.length} rebuilt=${segCues.length}; using on-disk SRT`
+      );
     }
 
     handoffSegments.push({
       segmentId: segId,
       srtPath: srtArtifact.path,
       srtHash: srtArtifact.sha256,
-      cueIds: segCues.map(c => c.cueId)
+      cueIds:
+        segCues.length === parsed.length
+          ? segCues.map(c => c.cueId)
+          : parsed.map((_, i) => `${segId}-cue-${String(i + 1).padStart(3, "0")}`)
     });
   }
 

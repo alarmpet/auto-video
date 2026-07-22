@@ -55,7 +55,7 @@ export async function updateCoverageSection({ jobDir, section, report }) {
 
   await registerArtifact(jobDir, {
     artifactId: "yadam-coverage-report",
-    logicalRole: "yadam.coverage.report",
+    logicalRole: "yadam.coverage.script",
     path: "script/coverage-report.json",
     sha256: coverageReportHash,
     schemaVersion: "1.0.0",

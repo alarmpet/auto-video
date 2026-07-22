@@ -4,13 +4,29 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { discoverCodex, preflightCodex } from "../../scripts/lib/providers/codex-cli.mjs";
-import { runCodexStage, runCodexStageWithPolicy } from "../../scripts/lib/pipeline/codex-stage-runner.mjs";
+import { buildCodexArgs, runCodexStage, runCodexStageWithPolicy } from "../../scripts/lib/pipeline/codex-stage-runner.mjs";
 import { createJob } from "../../scripts/lib/pipeline/job-store.mjs";
 import { loadProfile, loadHostConfig } from "../../scripts/lib/pipeline/profile-registry.mjs";
 import { writeCanonicalJson } from "../../scripts/lib/pipeline/atomic-store.mjs";
 import { transitionJob } from "../../scripts/lib/pipeline/state-machine.mjs";
 
 const FAKE_CODEX_PATH = "C:/Users/petbl/auto-video/test/yadam/fixtures/fake-codex.mjs";
+
+test("buildCodexArgs applies validated model and effort", () => {
+  const args = buildCodexArgs({
+    model: "gpt-5.6-sol",
+    reasoningEffort: "medium",
+    stageWorkDir: "C:/tmp/stage",
+    codexSchemaPath: "C:/tmp/schema.json",
+    candidatePath: "C:/tmp/candidate.json"
+  });
+  assert.equal(args[args.indexOf("--model") + 1], "gpt-5.6-sol");
+  assert.ok(args.includes('model_reasoning_effort="medium"'));
+  assert.throws(() => buildCodexArgs({
+    model: "gpt-5.6-sol", reasoningEffort: "max", stageWorkDir: "x",
+    codexSchemaPath: "s", candidatePath: "c"
+  }), err => err.code === "codex_effort_unsupported");
+});
 
 test("discoverCodex discovers fake-codex.mjs when configured", async () => {
   const hostConfig = {

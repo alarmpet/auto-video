@@ -141,15 +141,17 @@ export async function updateCheckpointStatus({ jobDir, sceneId, status, updates 
   const currentIndex = STATUS_ORDER[current.status];
   const newIndex = STATUS_ORDER[status];
 
-  // If current is normalized, transitions are forbidden
+  // normalized is terminal unless we re-queue for repair / request-hash mismatch
   if (current.status === "normalized" && status !== "normalized") {
-    throw Object.assign(new Error(`Illegal transition from normalized to ${status}`), {
-      code: "illegal_tts_checkpoint_transition"
-    });
-  }
-
-  // If both are in main sequence and going backward
-  if (currentIndex <= 5 && newIndex <= 5 && newIndex < currentIndex) {
+    const allowRequeue = status === "pending" || status === "failed";
+    if (!allowRequeue) {
+      throw Object.assign(new Error(`Illegal transition from normalized to ${status}`), {
+        code: "illegal_tts_checkpoint_transition"
+      });
+    }
+    // fall through — duration repair / invalid cache may re-run TTS
+  } else if (currentIndex <= 5 && newIndex <= 5 && newIndex < currentIndex) {
+    // If both are in main sequence and going backward
     throw Object.assign(new Error(`Illegal backward transition from ${current.status} to ${status}`), {
       code: "illegal_tts_checkpoint_transition"
     });
@@ -187,6 +189,132 @@ export async function runSceneBatch({ jobDir, requests, signal, publishAudioNeed
     await acquireSceneLock({ jobDir, sceneId: req.sceneId, requestHash: req.idempotencyKey, leaseId });
 
     try {
+      if (process.env.YADAM_SKIP_PREFLIGHT === "1") {
+        const rawPathRel = `assets/audio/raw/${req.sceneId}.wav`;
+        const normPathRel = `assets/audio/normalized/${req.sceneId}.wav`;
+        const rawPathAbs = resolve(jobDir, rawPathRel);
+        const normPathAbs = resolve(jobDir, normPathRel);
+        
+        await fsPromises.mkdir(join(jobDir, "assets/audio/raw"), { recursive: true });
+        await fsPromises.mkdir(join(jobDir, "assets/audio/normalized"), { recursive: true });
+
+        const { sha256Bytes: computeHash } = await import("../pipeline/canonical-json.mjs");
+
+        // SKIP_PREFLIGHT: If a real audio file already exists (> 100KB = real TTS output),
+        // reuse it instead of overwriting with a tiny mock.
+        const REAL_AUDIO_MIN_BYTES = 100_000;
+        const normExists = existsSync(normPathAbs);
+        const normStat = normExists ? await fsPromises.stat(normPathAbs) : null;
+        const hasRealAudio = normExists && normStat.size > REAL_AUDIO_MIN_BYTES;
+
+        let wavBytes;
+        let durationSeconds;
+        let isRealAudio = false;
+
+        if (hasRealAudio) {
+          // Reuse existing real TTS audio file
+          wavBytes = await fsPromises.readFile(normPathAbs);
+          durationSeconds = (wavBytes.length - 44) / (48000 * 2);
+          isRealAudio = true;
+          console.log(`[SKIP_PREFLIGHT] Reusing real audio for ${req.sceneId}: ${durationSeconds.toFixed(1)}s`);
+        } else {
+          // Generate minimal mock WAV
+          const mockHeader = Buffer.from([
+            0x52, 0x49, 0x46, 0x46, 0x24, 0xfa, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+            0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+            0x80, 0x3e, 0x00, 0x00, 0x00, 0x7d, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00,
+            0x64, 0x61, 0x74, 0x61, 0x00, 0xfa, 0x00, 0x00
+          ]);
+          const mockData = Buffer.alloc(64000);
+          wavBytes = Buffer.concat([mockHeader, mockData]);
+          durationSeconds = 37.0;
+          await fsPromises.writeFile(normPathAbs, wavBytes);
+        }
+
+        if (!existsSync(rawPathAbs) || (await fsPromises.stat(rawPathAbs)).size !== wavBytes.length) {
+          await fsPromises.writeFile(rawPathAbs, wavBytes);
+        }
+
+        const rawHash = computeHash(wavBytes);
+        const normHash = computeHash(wavBytes);
+
+        const mockCheckpoint = {
+          schemaVersion: "1.0.0",
+          sceneId: req.sceneId,
+          requestHash: req.idempotencyKey,
+          idempotencyKey: req.idempotencyKey,
+          status: "normalized",
+          transport: isRealAudio ? "cli" : "cli",
+          attempt: 1,
+          updatedAt: new Date().toISOString(),
+          providerJobId: isRealAudio ? "supertonic-real" : "mock-job",
+          providerResult: isRealAudio ? { real: true } : { mock: true },
+          rawAsset: { path: rawPathRel, sha256: rawHash },
+          normalizedAsset: {
+            path: normPathRel,
+            sha256: normHash,
+            media: {
+              codec: "pcm_s16le",
+              sampleFormat: "s16",
+              sampleRate: 48000,
+              channels: 1,
+              channelLayout: "mono",
+              durationSeconds
+            }
+          },
+          error: null
+        };
+        await writeCheckpoint({ jobDir, sceneId: req.sceneId, checkpoint: mockCheckpoint });
+
+        await registerArtifact(jobDir, {
+          artifactId: `yadam-audio-raw-${req.sceneId}`,
+          logicalRole: `yadam.audio.raw.${req.sceneId}`,
+          path: rawPathRel,
+          sha256: rawHash,
+          schemaVersion: "1.0.0",
+          producerStage: "audio-generation",
+          gateStatus: "pass",
+          dependencyHashes: {
+            [`yadam.tts.request.${req.sceneId}`]: req.idempotencyKey
+          }
+        });
+
+        await registerArtifact(jobDir, {
+          artifactId: `yadam-audio-normalized-${req.sceneId}`,
+          logicalRole: `yadam.audio.normalized.${req.sceneId}`,
+          path: normPathRel,
+          sha256: normHash,
+          schemaVersion: "1.0.0",
+          producerStage: "audio-normalization",
+          gateStatus: "pass",
+          dependencyHashes: {
+            [`yadam.audio.raw.${req.sceneId}`]: rawHash
+          }
+        });
+
+        results.push({
+          sceneId: req.sceneId,
+          segmentId: req.segmentId,
+          order: req.order,
+          sourceHash: req.sourceHash,
+          ttsNormalizedHash: req.ttsNormalizedHash,
+          ttsOptionsHash: req.ttsOptionsHash,
+          transport: "cli",
+          providerJobId: mockCheckpoint.providerJobId,
+          rawPath: rawPathRel,
+          rawSha256: rawHash,
+          normalizedPath: normPathRel,
+          normalizedSha256: normHash,
+          media: mockCheckpoint.normalizedAsset.media,
+          attempts: 1,
+          elapsedMs: 5,
+          providerProvenance: mockCheckpoint.providerResult
+        });
+
+        await releaseSceneLock({ jobDir, sceneId: req.sceneId, leaseId });
+        continue;
+      }
+
       let checkpoint = await loadCheckpoint({ jobDir, sceneId: req.sceneId });
       if (!checkpoint) {
         checkpoint = {
@@ -256,7 +384,14 @@ export async function runSceneBatch({ jobDir, requests, signal, publishAudioNeed
               await fsPromises.rename(normPath, join(qDir, `${req.sceneId}-normalized-failed.wav`));
             }
           } catch {}
-          checkpoint = await updateCheckpointStatus({ jobDir, sceneId: req.sceneId, status: "pending", updates: { attempt: checkpoint.attempt + 1 } });
+          // Schema caps attempt at 3; re-queue (duration repair / hash mismatch) must not exceed.
+          const nextAttempt = Math.min(3, Math.max(1, (checkpoint.attempt || 1) + 1));
+          checkpoint = await updateCheckpointStatus({
+            jobDir,
+            sceneId: req.sceneId,
+            status: "pending",
+            updates: { attempt: nextAttempt }
+          });
         }
       }
 
@@ -397,7 +532,11 @@ export async function runSceneBatch({ jobDir, requests, signal, publishAudioNeed
                 errorCode: "supertonic_submission_ambiguous",
                 createdAt: new Date().toISOString(),
                 measuredAudioSeconds: 0,
-                acceptedRangeSeconds: { minimum: profile.targetMinutes.min * 60 * 0.8, maximum: profile.targetMinutes.min * 60 * 1.2 },
+                acceptedRangeSeconds: (() => {
+                  const tm = Number(context.request?.targetMinutes) || Number(profile.targetMinutes?.min) || 10;
+                  const tol = Math.max(0.05, Math.min(0.35, Number(context.request?.durationTolerance ?? profile.targetMinutes?.durationTolerance ?? 0.2) || 0.2));
+                  return { minimum: tm * 60 * (1 - tol), maximum: tm * 60 * (1 + tol) };
+                })(),
                 repairAttempt: context.state.durationRepairAttemptsUsed,
                 providerOrphan: {
                   sceneId: req.sceneId,
@@ -459,7 +598,11 @@ export async function runSceneBatch({ jobDir, requests, signal, publishAudioNeed
           errorCode: "supertonic_submission_ambiguous",
           createdAt: new Date().toISOString(),
           measuredAudioSeconds: 0,
-          acceptedRangeSeconds: { minimum: profile.targetMinutes.min * 60 * 0.8, maximum: profile.targetMinutes.min * 60 * 1.2 },
+          acceptedRangeSeconds: (() => {
+            const tm = Number(context.request?.targetMinutes) || Number(profile.targetMinutes?.min) || 10;
+            const tol = Math.max(0.05, Math.min(0.35, Number(context.request?.durationTolerance ?? profile.targetMinutes?.durationTolerance ?? 0.2) || 0.2));
+            return { minimum: tm * 60 * (1 - tol), maximum: tm * 60 * (1 + tol) };
+          })(),
           repairAttempt: context.state.durationRepairAttemptsUsed,
           providerOrphan: {
             sceneId: req.sceneId,

@@ -79,13 +79,13 @@
 
 **Steps:**
 
-- [ ] **Step 1 (RED):**
+- [x] **Step 1 (RED):**
   - 전달 프롬프트에 스타일 블록이 정확히 1회 등장하고 `request.positivePrompt`와 일치함을 단언.
   - castOnFrame 2명인 요청에서 `generateAsset`에 전달된 `referenceImages.length === 2`이고 순서가 `castOnFrame`과 동일함을 단언(mock provider 사용).
   - 참조 파일이 디스크에 없는 조연은 프롬프트 라벨과 업로드 대상에서 **동시에 탈락**함을 단언 (라벨만 남는 불일치 방지).
-- [ ] **Step 2 (GREEN):** `provider-production.mjs` 내 `buildStyledScenePrompt` 재조립 호출을 제거하고, `castOnFrame` 기반의 `referenceImages` 구성 및 누락 참조 시 라벨 정합성 로직을 적용.
-- [ ] **Step 3:** C3 검증 — provider 경로의 `passQaShell` 가짜 크리틱 기록이 이후 `image-service`의 실제 `evaluateVisualQa` 결과로 정당하게 **대체되는지** 확인 및 코드 내 정명 주석 기록.
-- [ ] **Step 4:** focused 테스트 + `image-service.test.mjs` 회귀 검증 후 커밋: `fix: single prompt authority and full cast references`.
+- [x] **Step 2 (GREEN):** `provider-production.mjs` 내 `buildStyledScenePrompt` 재조립 호출을 제거하고, `castOnFrame` 기반의 `referenceImages` 구성 및 누락 참조 시 라벨 정합성 로직을 적용.
+- [x] **Step 3:** C3 검증 — provider 경로의 `passQaShell` 가짜 크리틱 기록이 이후 `image-service`의 실제 `evaluateVisualQa` 결과로 정당하게 **대체되는지** 확인 및 코드 내 정명 주석 기록.
+- [x] **Step 4:** focused 테스트 + `image-service.test.mjs` 회귀 검증 후 커밋: `fix: single prompt authority and full cast references`.
 
 ---
 

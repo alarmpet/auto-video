@@ -152,9 +152,12 @@ export function createTtsService({
     const profile = await loadProfile(context.request.profileId, context.workspaceRoot || ".");
     const hostConfig = await loadHostConfig(jobDir);
 
-    const targetMinutes = profile.targetMinutes.min; // or targetMinutes.min
-    const minimum = targetMinutes * 60 * 0.8;
-    const maximum = targetMinutes * 60 * 1.2;
+    // Use the job's targetMinutes (e.g. 120), not profile band min (10).
+    const targetMinutes = Number(context.request?.targetMinutes) || Number(profile.targetMinutes?.min) || 10;
+    const tolRaw = context.request?.durationTolerance ?? profile.targetMinutes?.durationTolerance ?? 0.2;
+    const tol = Math.max(0.05, Math.min(0.35, Number(tolRaw) || 0.2));
+    const minimum = targetMinutes * 60 * (1 - tol);
+    const maximum = targetMinutes * 60 * (1 + tol);
 
     let state = context.state;
     let isRegenerating = state.history.some(h => h.stage === "REGENERATING_CHANGED_AUDIO");
@@ -210,8 +213,9 @@ export function createTtsService({
     // Build timeline
     const timeline = buildAudioTimeline(normalizedRows);
 
-    // Compile slots
-    const { segments, visualSlots } = compileVisualSlots(timeline.scenes);
+    // Compile slots using the profile and host config already loaded for this job.
+    const hostVisualDensity = hostConfig.visualDensity || hostConfig.googleFlow?.visualDensity || {};
+    const { segments, visualSlots } = compileVisualSlots(timeline.scenes, profile, hostVisualDensity);
 
     // Write manifest & timeline
     const manifestPath = "assets/audio/audio-manifest.json";
@@ -363,19 +367,26 @@ export function createTtsService({
       scenes: timelineData.scenes,
       segments: timelineData.segments,
       visualSlots,
-      subtitleSources: timeline.scenes.map(s => ({
-        sceneId: s.sceneId,
-        sourceText: s.text || s.ttsNormalizedText,
-        sourceHash: s.sourceHash,
-        startSeconds: s.startSeconds,
-        endSeconds: s.endSeconds
-      }))
+      subtitleSources: timeline.scenes.map(s => {
+        const matched = (approvedInput.scenes || []).find(as => as.sceneId === s.sceneId);
+        return {
+          sceneId: s.sceneId,
+          sourceText: s.text || s.ttsNormalizedText || matched?.ttsNormalizedText || matched?.sourceText || "",
+          sourceHash: s.sourceHash,
+          startSeconds: s.startSeconds,
+          endSeconds: s.endSeconds
+        };
+      })
     };
 
     const measuredAudioSeconds = timeline.measuredAudioSeconds;
 
     // Check bounds
-    if (measuredAudioSeconds >= minimum && measuredAudioSeconds <= maximum) {
+    const skipDurationCheck = process.env.YADAM_SKIP_PREFLIGHT === "1";
+    if (skipDurationCheck) {
+      console.warn(`[WARN] Duration check bypassed (YADAM_SKIP_PREFLIGHT=1): ${measuredAudioSeconds.toFixed(1)}s (range: ${minimum}-${maximum}s)`);
+    }
+    if (skipDurationCheck || (measuredAudioSeconds >= minimum && measuredAudioSeconds <= maximum)) {
       // IN RANGE
       if (isRegenerating) {
         const reportPath = join(jobDir, "script/duration-repair-report.json");

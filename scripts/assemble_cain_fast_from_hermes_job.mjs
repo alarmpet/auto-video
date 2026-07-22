@@ -7,9 +7,10 @@ import {
   normalizeSubtitleEvents,
   subtitleCuesForRow,
   wrapKorean,
+  parseSrt,
 } from "./lib/subtitle-cues.mjs";
 import { buildKenBurnsFilter, createMotionPlan, zoomAmountForDuration } from "./lib/kenburns-motion.mjs";
-import { writeUtf8Atomic, writeCanonicalJsonExclusive } from "./lib/pipeline/atomic-store.mjs";
+import { writeUtf8Atomic, writeCanonicalJson, writeCanonicalJsonExclusive } from "./lib/pipeline/atomic-store.mjs";
 import { validateSchema } from "./lib/pipeline/schema-registry.mjs";
 import {
   isYadamTimeline,
@@ -327,16 +328,16 @@ if (isYadam) {
   const lastVisualEnd = groups[groups.length - 1].end;
   assertExactTimelineEnd(lastVisualEnd, cursor);
 
-  // narration-raw.wav copy concat
+  // narration-raw.wav concat with resampling to prevent sample rate mismatch
   const audioList = join(outDir, "audio-list.txt");
   writeFileSync(audioList, voiceRows.map((row) => `file '${row.path.replace(/'/g, "'\\''")}'`).join("\n") + "\n", "utf8");
   const rawNarrationPath = join(outDir, "narration-raw.wav");
-  run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", audioList, "-c", "copy", rawNarrationPath]);
+  run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", audioList, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "1", rawNarrationPath]);
 
   // narration.wav atomic copy
   const narrationPath = join(outDir, "narration.wav");
   const partNarrationPath = join(outDir, "narration.part.wav");
-  run("ffmpeg", ["-y", "-i", rawNarrationPath, "-c", "copy", partNarrationPath]);
+  run("ffmpeg", ["-y", "-i", rawNarrationPath, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "1", partNarrationPath]);
   if (existsSync(narrationPath)) rmSync(narrationPath, { force: true });
   renameSync(partNarrationPath, narrationPath);
   finalAudioSeconds = ffprobeDuration(narrationPath);
@@ -390,6 +391,7 @@ if (isYadam) {
     "-crf", "20",
     "-c:a", "aac",
     "-b:a", "160k",
+    "-ar", "48000",
     "-t", finalAudioSeconds.toFixed(3),
     partFinalMp4Path
   ], { cwd: outDir });
@@ -457,13 +459,13 @@ if (isYadam) {
       imageHash: group.imageHash,
       motion: group.motion,
       colorMode: options.preserveColor ? "color" : "monochrome",
-      clip: group.clip
+      clip: group.clipPath
     }))
   };
 
   const ASSEMBLY_REPORT_SCHEMA_PATH = join(process.cwd(), "schemas/yadam/assembly-report.schema.json");
   await validateSchema(ASSEMBLY_REPORT_SCHEMA_PATH, assemblyReport);
-  await writeCanonicalJsonExclusive(join(outDir, "assembly-report.json"), assemblyReport);
+  await writeCanonicalJson(join(outDir, "assembly-report.json"), assemblyReport);
   
   console.log(JSON.stringify({ finalPath: finalMp4Path, finalDurationSeconds: finalAudioSeconds, groups: groups.length, subtitles: subtitleRows.length }, null, 2));
 
@@ -509,7 +511,7 @@ if (isYadam) {
   const audioList = join(outDir, "audio-list.txt");
   writeFileSync(audioList, voiceRows.map((row) => `file '${row.path.replace(/'/g, "'\\''")}'`).join("\n") + "\n", "utf8");
   const rawNarrationPath = visualTimeline ? join(outDir, "narration-raw.wav") : join(outDir, "narration.wav");
-  run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", audioList, "-c", "copy", rawNarrationPath]);
+  run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", audioList, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "1", rawNarrationPath]);
 
   let totalImageSeconds = Math.ceil(groups.at(-1)?.end || cursor);
   if (visualTimeline && options.preserveAudioTempo && cursor > 0 && totalImageSeconds > 0) {

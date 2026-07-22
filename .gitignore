@@ -1,6 +1,18 @@
 node_modules/
 config/host.local.json
 exports/
+# Chrome persistent profiles / cookies for Google Flow (never commit)
+exports/browser-profiles/
+data/browser-profiles/
+# Corpus bulk payloads (connectors config is tracked)
+data/yadam/corpus/raw/
+data/yadam/corpus/queue/
+data/yadam/corpus/quarantine/
+data/yadam/corpus/normalized/
+data/yadam/corpus/derived/
+data/yadam/corpus/index/
+data/yadam/index/
+.venv-capcut/
 *.tmp
 *.part
 logs/

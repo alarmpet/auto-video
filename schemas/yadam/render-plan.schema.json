@@ -146,7 +146,32 @@
           "holdReason": { "oneOf": [{ "type": "null" }, { "enum": ["cta", "short_tail"] }] },
           "purpose": { "enum": ["intro", "scene"] },
           "compiledRequestId": { "type": "string" },
-          "compiledRequestHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          "compiledRequestHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "cutReason": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+          "cutScore": { "oneOf": [{ "type": "null" }, { "type": "number" }] },
+          "continuityBlockId": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+          "densityClass": {
+            "oneOf": [
+              { "type": "null" },
+              { "enum": ["dense", "default", "sparse"] }
+            ]
+          },
+          "settingHint": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "location": { "type": "string" },
+                  "timeOfDay": { "type": "string" },
+                  "weather": { "type": "string" }
+                }
+              }
+            ]
+          },
+          "promptSource": { "oneOf": [{ "type": "null" }, { "type": "string" }] },
+          "boundCharacterId": { "oneOf": [{ "type": "null" }, { "type": "string" }] }
         }
       }
     }

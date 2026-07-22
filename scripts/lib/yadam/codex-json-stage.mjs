@@ -1,5 +1,7 @@
 // scripts/lib/yadam/codex-json-stage.mjs
+// YADAM JSON stages: multi-engine (codex / claude / antigravity / grok) via runLlmStage.
 import { readFile } from "node:fs/promises";
+import { runLlmStage } from "../pipeline/llm-stage-runner.mjs";
 import { runCodexStage } from "../pipeline/codex-stage-runner.mjs";
 import { canonicalJson, sha256Bytes } from "../pipeline/canonical-json.mjs";
 import { validateSchema } from "./schema-validator.mjs";
@@ -19,7 +21,10 @@ export async function runYadamJsonStage({
   input,
   timeoutMs,
   signal,
-  runStage = runCodexStage
+  // default: multi-engine runner; tests may inject runCodexStage or a mock
+  runStage = runLlmStage,
+  engine = null,
+  attemptCount = 1
 }) {
   let promptBody;
   let schemaJson;
@@ -45,12 +50,18 @@ export async function runYadamJsonStage({
     schemaPath,
     inputHash,
     timeoutMs,
-    signal
+    signal,
+    engine,
+    attemptCount
   });
 
   const validation = validateSchema(schemaJson, result.payload);
   if (!validation.valid) {
-    throw codedError("codex_payload_schema_invalid", "Local schema validation of Codex payload failed", validation.errors);
+    throw codedError(
+      "codex_payload_schema_invalid",
+      "Local schema validation of LLM payload failed",
+      validation.errors
+    );
   }
 
   return {
@@ -59,4 +70,9 @@ export async function runYadamJsonStage({
     eventsPath: result.eventsPath,
     provenance: result.provenance
   };
+}
+
+/** Force Codex-only stage (legacy callers / pin tests). */
+export async function runYadamJsonStageCodexOnly(opts) {
+  return runYadamJsonStage({ ...opts, runStage: runCodexStage });
 }

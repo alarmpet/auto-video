@@ -12,6 +12,7 @@ import { generateConceptOptions, selectConcept } from "./lib/yadam/concept-servi
 import { buildApprovalOneBundle, approveConcept, buildApprovalTwoBundle, approveProduction } from "./lib/yadam/approval-service.mjs";
 import { buildStoryBible } from "./lib/yadam/story-bible-service.mjs";
 import { buildScriptPlan } from "./lib/yadam/script-planner.mjs";
+import { buildEpisodeOutline } from "./lib/yadam/episode-outline-service.mjs";
 import { draftNextSegment } from "./lib/yadam/segment-drafter.mjs";
 import { finalizeScriptPackage, recordCompletedStoryFingerprint } from "./lib/yadam/script-service.mjs";
 import { generateThumbnailPlan, selectThumbnailCopy } from "./lib/yadam/thumbnail-service.mjs";
@@ -97,6 +98,7 @@ async function main() {
     buildApprovalOneBundle,
     buildStoryBible,
     buildScriptPlan,
+    buildEpisodeOutline,
     draftNextSegment,
     finalizeScriptPackage,
     generateThumbnailPlan,
@@ -107,7 +109,8 @@ async function main() {
     assembleAllSegments,
     publishFinalVideo,
     loadFinalQa,
-    recordCompletedStoryFingerprint
+    recordCompletedStoryFingerprint,
+    buildApprovalTwoBundle
   };
 
   const orchestrator = createMasterOrchestrator({ services, renderReviewBundle });

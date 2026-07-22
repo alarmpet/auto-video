@@ -2,16 +2,29 @@ import { join, relative } from "node:path";
 import { writeCanonicalJson } from "../../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../../pipeline/artifact-store.mjs";
 import { validateSchema } from "../../pipeline/schema-registry.mjs";
+import { resolveVisualCadence } from "./visual-cadence.mjs";
 
 const EPSILON = 0.01;
 
-export function validateVisualSlots({ audioHandoff, profile }) {
+export function validateVisualSlots({ audioHandoff, profile, hostVisualDensity = {} }) {
+  const cadence = resolveVisualCadence(profile || {}, hostVisualDensity);
   const inputSlots = structuredClone(audioHandoff.visualSlots);
   const slots = structuredClone(inputSlots).sort((a, b) => a.startSeconds - b.startSeconds || a.visualOrder - b.visualOrder);
   const scenes = structuredClone(audioHandoff.scenes).sort((a, b) => a.startSeconds - b.startSeconds);
   const sceneById = new Map(scenes.map(scene => [scene.sceneId, scene]));
   if (sceneById.size !== scenes.length) throw Object.assign(new Error("duplicate audio scene id"), { code: "audio_scene_duplicate" });
-  if (!slots.length || slots.length > profile.visual.maxSlots) throw Object.assign(new Error("visual slot count outside range"), { code: "visual_slot_count" });
+  if (!slots.length) throw Object.assign(new Error("visual slot count outside range"), { code: "visual_slot_count" });
+  if (slots.length > cadence.maxSlots) {
+    throw Object.assign(new Error(`visual slot count ${slots.length} > maxSlots ${cadence.maxSlots}`), {
+      code: "visual_slot_count"
+    });
+  }
+  // minSlots: only enforce when narrative (non-legacy) mode — legacy may be dense
+  if (!cadence.legacyUniformBody30s && slots.length < cadence.minSlots) {
+    throw Object.assign(new Error(`visual slot count ${slots.length} < minSlots ${cadence.minSlots}`), {
+      code: "visual_slot_count"
+    });
+  }
   if (new Set(slots.map(slot => slot.visualSlotId)).size !== slots.length) throw Object.assign(new Error("duplicate visual slot id"), { code: "visual_slot_duplicate" });
   if (inputSlots.some((slot, index) => slot.visualSlotId !== slots[index].visualSlotId)) throw Object.assign(new Error("visual slots must already be chronological"), { code: "visual_slot_order" });
   if (Math.abs(slots[0].startSeconds) > EPSILON) throw Object.assign(new Error("visual timeline must start at zero"), { code: "visual_timeline_start" });
@@ -28,14 +41,33 @@ export function validateVisualSlots({ audioHandoff, profile }) {
       const delta = slot.startSeconds - slots[index - 1].endSeconds;
       if (Math.abs(delta) > EPSILON) throw Object.assign(new Error(`timeline gap/overlap: ${slot.visualSlotId}`), { code: delta > 0 ? "visual_timeline_gap" : "visual_timeline_overlap" });
     }
-    const band = slot.timingBand === "intro" ? profile.visual.intro : profile.visual.body;
+    const band = slot.timingBand === "intro" ? cadence.intro : cadence.body;
     if (!slot.extendedHold && slot.holdReason !== null) throw Object.assign(new Error(`hold reason without extension: ${slot.visualSlotId}`), { code: "visual_hold_invalid" });
-    if (slot.timingBand === "intro" && slot.startSeconds >= profile.visual.intro.endSeconds - EPSILON) throw Object.assign(new Error(`intro band starts after intro: ${slot.visualSlotId}`), { code: "visual_timing_band_invalid" });
-    if (slot.timingBand === "body" && slot.startSeconds < profile.visual.intro.endSeconds - EPSILON) throw Object.assign(new Error(`body band starts before body: ${slot.visualSlotId}`), { code: "visual_timing_band_invalid" });
-    const allowedExtendedHold = slot.extendedHold === true && ((slot.timingBand === "intro" && slot.holdReason === "cta") || (index === slots.length - 1 && slot.holdReason === "short_tail"));
-    if (slot.extendedHold && !allowedExtendedHold) throw Object.assign(new Error(`invalid extended hold: ${slot.visualSlotId}`), { code: "visual_hold_invalid" });
-    if (allowedExtendedHold && slot.durationSeconds > band.maxSlotSeconds + band.targetSlotSeconds + EPSILON) throw Object.assign(new Error(`extended hold too long: ${slot.visualSlotId}`), { code: "visual_hold_too_long" });
-    if (!allowedExtendedHold && (slot.durationSeconds < band.minSlotSeconds - EPSILON || slot.durationSeconds > band.maxSlotSeconds + EPSILON)) throw Object.assign(new Error(`cadence violation: ${slot.visualSlotId}`), { code: "visual_cadence_violation" });
+    if (slot.timingBand === "intro" && slot.startSeconds >= cadence.intro.endSeconds - EPSILON) throw Object.assign(new Error(`intro band starts after intro: ${slot.visualSlotId}`), { code: "visual_timing_band_invalid" });
+    if (slot.timingBand === "body" && slot.startSeconds < cadence.intro.endSeconds - EPSILON) throw Object.assign(new Error(`body band starts before body: ${slot.visualSlotId}`), { code: "visual_timing_band_invalid" });
+    // extendedHold is ONLY a legacy exception (CTA / short_tail), not "long normal slot"
+    const allowedExtendedHold =
+      slot.extendedHold === true &&
+      ((slot.holdReason === "cta" && (slot.timingBand === "intro" || slot.timingBand === "body")) ||
+        (index === slots.length - 1 && slot.holdReason === "short_tail"));
+    if (slot.extendedHold && !allowedExtendedHold) {
+      throw Object.assign(new Error(`invalid extended hold: ${slot.visualSlotId}`), { code: "visual_hold_invalid" });
+    }
+    if (allowedExtendedHold) {
+      const holdCap = band.maxSlotSeconds + band.targetSlotSeconds + EPSILON;
+      if (slot.durationSeconds > holdCap) {
+        throw Object.assign(new Error(`extended hold too long: ${slot.visualSlotId}`), {
+          code: "visual_hold_too_long"
+        });
+      }
+    } else if (
+      slot.durationSeconds < band.minSlotSeconds - EPSILON ||
+      slot.durationSeconds > band.maxSlotSeconds + EPSILON
+    ) {
+      throw Object.assign(new Error(`cadence violation: ${slot.visualSlotId}`), {
+        code: "visual_cadence_violation"
+      });
+    }
   }
   if (Math.abs(slots.at(-1).endSeconds - audioHandoff.measuredAudioSeconds) > 0.05) throw Object.assign(new Error("visual timeline does not cover measured audio"), { code: "visual_audio_coverage" });
   for (const scene of scenes) {

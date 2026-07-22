@@ -182,7 +182,8 @@ export async function runSegmentStrictQa({ jobDir, segmentId, renderManifest }) 
   // Motion clip duration mismatch
   let motionDurationOk = true;
   for (const group of visualGroups) {
-    const clipPath = join(segmentDir, "manual-assembly/motion-clips", group.clip);
+    const isAbsolute = group.clip.startsWith("/") || group.clip.includes(":/") || group.clip.includes(":\\");
+    const clipPath = isAbsolute ? group.clip : join(segmentDir, "manual-assembly/motion-clips", group.clip);
     if (!existsSync(clipPath)) {
       motionDurationOk = false;
       break;
@@ -214,7 +215,8 @@ export async function runSegmentStrictQa({ jobDir, segmentId, renderManifest }) 
     const minRatio = Math.max(0.05, sourceRes.ratio * 0.50);
 
     // 2. Motion clip midpoint color ratio >= minRatio
-    const clipPath = join(segmentDir, "manual-assembly/motion-clips", group.clip);
+    const isAbsolute = group.clip.startsWith("/") || group.clip.includes(":/") || group.clip.includes(":\\");
+    const clipPath = isAbsolute ? group.clip : join(segmentDir, "manual-assembly/motion-clips", group.clip);
     const clipDur = Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", clipPath], { encoding: "utf8" }).trim());
     const clipMid = clipDur / 2;
     const clipRes = await measureColorPixelRatio(clipPath, { ss: clipMid });

@@ -11,6 +11,7 @@ import { chooseNameCandidates } from "./name-service.mjs";
 import { chooseMotifs } from "./motif-service.mjs";
 import { readRecentStoryFingerprints, computeTitleFingerprint } from "./history-store.mjs";
 import { runYadamJsonStage } from "./codex-json-stage.mjs";
+import { buildRetrievalPacket, writeRetrievalArtifact } from "./corpus/retrieval.mjs";
 
 function codedError(code, message) {
   const error = new Error(message);
@@ -181,6 +182,29 @@ export async function generateConceptOptions({ jobDir, historyPath, now }) {
 
   const blockedSpokenNames = (references.names.pools.blocked || []).map(e => e.spokenForm.normalize("NFC"));
 
+  // Corpus RetrievalPacket (soft — empty corpus does not fail concept)
+  const retrievalPacket = await buildRetrievalPacket({
+    workspaceRoot,
+    stage: "concept",
+    context: {
+      sourceValue: request.source?.value || "",
+      instructions: request.optionalInstructions || "",
+      motifDescriptions: motifCandidates.map(m => m.description || m.id),
+      extraTerms: motifCandidates.map(m => m.category).filter(Boolean)
+    },
+    limit: 6
+  });
+  let retrievalArtifact = null;
+  try {
+    retrievalArtifact = await writeRetrievalArtifact(
+      jobDir,
+      retrievalPacket,
+      "planning/retrieval-concept.json"
+    );
+  } catch {
+    /* soft: retrieval audit file is optional */
+  }
+
   const conceptInputs = {
     schemaVersion: "1.0.0",
     requestHash,
@@ -211,6 +235,20 @@ export async function generateConceptOptions({ jobDir, historyPath, now }) {
       emotionalPointsPerOption: 6,
       spoilerSealRequired: true,
     },
+    // Short seed previews only — model must paraphrase structure, never copy
+    retrieval: {
+      available: retrievalPacket.available,
+      seedCount: retrievalPacket.seeds.length,
+      policy: retrievalPacket.policy,
+      seeds: retrievalPacket.seeds.map(s => ({
+        seedId: s.seedId,
+        title: s.title,
+        licenseClass: s.licenseClass,
+        allowedUse: s.allowedUse,
+        structuralHints: s.structuralHints,
+        preview: s.preview
+      }))
+    }
   };
 
   const conceptInputsPath = join(jobDir, "planning", "concept-inputs.json");
@@ -226,9 +264,25 @@ export async function generateConceptOptions({ jobDir, historyPath, now }) {
     producerStage: "concept-generation",
     gateStatus: "pass",
     dependencyHashes: {
-      "pipeline-request": requestHash
+      "pipeline-request": requestHash,
+      ...(retrievalArtifact ? { "yadam.retrieval.concept": retrievalArtifact.sha256 } : {})
     }
   });
+
+  if (retrievalArtifact) {
+    await registerArtifact(jobDir, {
+      artifactId: "yadam-retrieval-concept",
+      logicalRole: "yadam.retrieval.concept",
+      path: retrievalArtifact.relativePath,
+      sha256: retrievalArtifact.sha256,
+      schemaVersion: "1.0.0",
+      producerStage: "concept-generation",
+      gateStatus: "pass",
+      dependencyHashes: {
+        "pipeline-request": requestHash
+      }
+    });
+  }
 
   // Call Codex stage
   const promptPath = join(workspaceRoot, "prompts/yadam/concept.md");
