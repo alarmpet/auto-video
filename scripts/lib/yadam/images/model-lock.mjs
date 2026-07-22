@@ -19,6 +19,41 @@ function ollamaModelError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
+export function normalizeOllamaLoopbackOrigin(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch (cause) {
+    throw Object.assign(
+      new Error("Ollama must use a bare loopback HTTP origin"),
+      { code: "ollama_non_loopback", cause }
+    );
+  }
+  if (
+    url.protocol !== "http:" ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw ollamaModelError("ollama_non_loopback", "Ollama must use a bare loopback HTTP origin");
+  }
+  return url.origin;
+}
+
+export function decideDisabledOllamaTextRoute({ hostConfig, violation }) {
+  if (hostConfig?.llm?.ollamaTextEnabled === true) return null;
+  if (violation?.severity === "warning") {
+    return Object.freeze({ route: "approval", reason: "ollama_text_disabled" });
+  }
+  if (violation?.severity === "critical" && violation?.failureClass === "semantic") {
+    return Object.freeze({ route: "codex", reason: "ollama_text_disabled" });
+  }
+  throw ollamaModelError("ollama_disabled_route_unsupported", "Disabled Ollama text routing only handles warnings and critical semantic failures");
+}
+
 function sameCapabilities(actual, expected) {
   return Array.isArray(actual) && actual.length === expected.length &&
     [...actual].sort().every((capability, index) => capability === [...expected].sort()[index]);
@@ -76,7 +111,15 @@ export async function loadImageStackLock(workspaceRoot) {
   if (lock.schemaVersion !== "1.0.0" || lock.stackId !== "yadam-sdxl-ipadapter-v1") {
     throw Object.assign(new Error("invalid image stack lock"), { code: "invalid_image_stack_lock" });
   }
-  return deepFreeze({ ...lock, modelLockHash: hashCanonical(lock) });
+  const ollamaLock = await loadOllamaModelLock(workspaceRoot);
+  const ollamaVision = {
+    model: ollamaLock.model,
+    digest: ollamaLock.digest,
+    sizeBytes: ollamaLock.sizeBytes,
+    quantization: ollamaLock.quantization,
+    capabilities: ollamaLock.capabilities
+  };
+  return deepFreeze({ ...lock, ollamaVision, modelLockHash: hashCanonical(lock) });
 }
 
 export async function sha256File(filePath) {

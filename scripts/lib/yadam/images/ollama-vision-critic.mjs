@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { validateSchema } from "../../pipeline/schema-registry.mjs";
-import { loadOllamaModelLock, validateOllamaModelLock } from "./model-lock.mjs";
+import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, validateOllamaModelLock } from "./model-lock.mjs";
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -37,18 +37,6 @@ async function boundedJson(response, code) {
   try { return JSON.parse(Buffer.concat(chunks, total).toString("utf8")); } catch { throw Object.assign(new Error("Ollama response JSON invalid"), { code: `${code}_invalid_json` }); }
 }
 
-function loopbackBase(value) {
-  let url;
-  try { url = new URL(value); }
-  catch (cause) { throw Object.assign(new Error("Ollama must use a bare loopback HTTP origin"), { code: "ollama_non_loopback", cause }); }
-  if (
-    url.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    url.username || url.password || url.pathname !== "/" || url.search || url.hash
-  ) throw Object.assign(new Error("Ollama must use a bare loopback HTTP origin"), { code: "ollama_non_loopback" });
-  return url.origin;
-}
-
 export function createOllamaVisionCritic({ baseUrl, lock, workspaceRoot = process.cwd(), model, fetchImpl = fetch, format = CRITIC_FORMAT, requestTimeoutMs = 180000 }) {
   const suppliedLock = lock ? validateOllamaModelLock(lock) : null;
   if (suppliedLock && model !== undefined && model !== suppliedLock.model) throw Object.assign(new Error("unlocked vision model"), { code: "vision_model_not_locked" });
@@ -58,7 +46,7 @@ export function createOllamaVisionCritic({ baseUrl, lock, workspaceRoot = proces
     if (model !== undefined && model !== resolvedLock.model) throw Object.assign(new Error("unlocked vision model"), { code: "vision_model_not_locked" });
     return resolvedLock.model;
   }
-  const base = loopbackBase(baseUrl);
+  const base = normalizeOllamaLoopbackOrigin(baseUrl);
   return Object.freeze({
     async inspect({ imageBytes, referenceBytes = [], request, signal }) {
       const lockedModel = await getLockedModel();

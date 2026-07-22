@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
-import { loadImageStackLock, loadOllamaModelLock, verifyLockedFile, verifyOllamaModelInfo } from "./model-lock.mjs";
+import { loadImageStackLock, loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyLockedFile, verifyOllamaModelInfo } from "./model-lock.mjs";
 import { loadWorkflowDescriptor, compileWorkflow } from "./workflow-template.mjs";
 
 function spawnChecked(executable, args, options, spawnImpl = spawn) {
@@ -48,7 +48,7 @@ export async function preflightImageHost({ workspaceRoot = process.cwd(), hostCo
     loadOllamaModelLock(workspaceRoot)
   ]);
   const comfyUrl = hostConfig.comfyui.baseUrl;
-  const ollamaUrl = hostConfig.ollama.baseUrl;
+  const ollamaUrl = normalizeOllamaLoopbackOrigin(hostConfig.ollama.baseUrl);
   const failures = [];
 
   let stats = null;
@@ -245,17 +245,19 @@ export async function preflightImageHost({ workspaceRoot = process.cwd(), hostCo
             lockedInfoMatches = false;
             failures.push({ code: error.code || "ollama_model_mismatch", evidence: error.message });
           }
-          if (lockedInfoMatches && isVision) {
-            ollamaOk = true;
-            ollamaModelInfo = {
-              model: ollamaLock.model,
-              digest: ollamaLock.digest,
-              sizeBytes: ollamaLock.sizeBytes,
-              quantization: ollamaLock.quantization,
-              vision: true
-            };
-          } else {
-            failures.push({ code: "ollama_model_mismatch", evidence: `digest: ${digest}, size: ${sizeBytes}, quant: ${quantization}, vision: ${isVision}` });
+          if (lockedInfoMatches) {
+            if (isVision) {
+              ollamaOk = true;
+              ollamaModelInfo = {
+                model: ollamaLock.model,
+                digest: ollamaLock.digest,
+                sizeBytes: ollamaLock.sizeBytes,
+                quantization: ollamaLock.quantization,
+                vision: true
+              };
+            } else {
+              failures.push({ code: "ollama_model_mismatch", evidence: `digest: ${digest}, size: ${sizeBytes}, quant: ${quantization}, vision: ${isVision}` });
+            }
           }
         } else {
           failures.push({ code: "ollama_show_failed", evidence: `status ${showRes.status}` });

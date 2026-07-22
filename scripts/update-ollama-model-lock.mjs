@@ -2,25 +2,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeCanonicalJson } from "./lib/pipeline/atomic-store.mjs";
 import { hashCanonical } from "./lib/pipeline/canonical-json.mjs";
-import { loadOllamaModelLock, verifyOllamaModelInfo } from "./lib/yadam/images/model-lock.mjs";
+import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyOllamaModelInfo } from "./lib/yadam/images/model-lock.mjs";
 
 const LOCK_PATH = "config/model-locks/ollama-gemma4-12b.json";
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 
 function reLockError(code, message) {
   return Object.assign(new Error(message), { code });
-}
-
-function loopbackBase(value) {
-  let url;
-  try { url = new URL(value); }
-  catch { throw reLockError("ollama_non_loopback", "Ollama must use a bare loopback HTTP origin"); }
-  if (
-    url.protocol !== "http:" ||
-    !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    url.username || url.password || url.pathname !== "/" || url.search || url.hash
-  ) throw reLockError("ollama_non_loopback", "Ollama must use a bare loopback HTTP origin");
-  return url.origin;
 }
 
 function assertDigest(value, code) {
@@ -30,7 +18,7 @@ function assertDigest(value, code) {
 }
 
 export async function inspectOllamaModel({ model, baseUrl = "http://127.0.0.1:11434", fetchImpl = fetch }) {
-  const base = loopbackBase(baseUrl);
+  const base = normalizeOllamaLoopbackOrigin(baseUrl);
   const tagsResponse = await fetchImpl(`${base}/api/tags`);
   if (!tagsResponse.ok) throw reLockError("ollama_tags_failed", `Ollama tags request failed: ${tagsResponse.status}`);
   const tags = await tagsResponse.json();

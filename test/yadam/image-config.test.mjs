@@ -16,6 +16,13 @@ test("yadam image lock pins immutable sources", async () => {
   assert.equal(lock.models.ipAdapter.sha256, "677ad8860204f7d0bfba12d29e6c31ded9beefdf3e4bbd102518357d31a292c1");
   assert.equal(lock.ollamaModelLock, "config/model-locks/ollama-gemma4-12b.json");
   const ollamaLock = await loadOllamaModelLock(process.cwd());
+  assert.deepEqual(lock.ollamaVision, {
+    model: ollamaLock.model,
+    digest: ollamaLock.digest,
+    sizeBytes: ollamaLock.sizeBytes,
+    quantization: ollamaLock.quantization,
+    capabilities: ollamaLock.capabilities
+  });
   assert.equal(ollamaLock.model, "gemma4:12b");
   assert.equal(ollamaLock.digest, "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c");
   assert.equal(ollamaLock.sizeBytes, 7556508396);
