@@ -8,6 +8,7 @@ import { transitionJob } from "../pipeline/state-machine.mjs";
 import { sha256Bytes, hashCanonical, canonicalJson } from "../pipeline/canonical-json.mjs";
 import { loadYadamReferences } from "./reference-store.mjs";
 import { runYadamJsonStage } from "./codex-json-stage.mjs";
+import { romanizeKoreanName } from "./name-romanizer.mjs";
 
 function bibleError(code, message) {
   const error = new Error(message);
@@ -403,8 +404,14 @@ export async function buildStoryBible({ jobDir }) {
     }
   }
 
+  const romanizedCharacters = (result.payload?.characters || []).map(c => ({
+    ...c,
+    englishName: c.englishName || romanizeKoreanName(c.name)
+  }));
+
   const payload = {
     ...result.payload,
+    characters: romanizedCharacters,
     approvalOneRevision: pointer.revision,
     approvalOneArtifactSetHash: pointer.approvedArtifactSetHash,
     semanticContractHash: expectedSemanticContractHash,

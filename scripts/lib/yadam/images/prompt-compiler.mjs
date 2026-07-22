@@ -50,12 +50,20 @@ export const KO_VISUAL_GLOSS = Object.freeze([
  * Sanitize for Flow: remove dialogue quotes; map Korean visual nouns to English;
  * strip residual Hangul (prevents on-image text burn-in).
  */
-export function sanitizeVisualPromptText(raw, { maxLen = 160 } = {}) {
+export function sanitizeVisualPromptText(raw, { maxLen = 160, nameGloss = [] } = {}) {
   let s = String(raw || "").trim();
   if (!s) return "";
   // Remove CJK quote dialogue blocks
   s = s.replace(/[「『"‘][^」』"’]{0,200}[」』"’]/g, " ");
   s = s.replace(/[「」『』"'""'']/g, " ");
+
+  // Custom character name glosses first (longer keys first)
+  if (Array.isArray(nameGloss) && nameGloss.length > 0) {
+    for (const [ko, en] of nameGloss) {
+      if (ko && en && s.includes(ko)) s = s.split(ko).join(en);
+    }
+  }
+
   // Gloss map (long keys first — array already ordered)
   for (const [ko, en] of KO_VISUAL_GLOSS) {
     if (s.includes(ko)) s = s.split(ko).join(en);
