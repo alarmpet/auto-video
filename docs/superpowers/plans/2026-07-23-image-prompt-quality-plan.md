@@ -155,9 +155,9 @@
 
 **Steps:**
 
-- [ ] **Step 1 (RED):** mock 크리틱 기반 pairwise samePerson 검출 시 needsRegen 마킹·리포트 스키마 검증·통과 시 승격 단언. provenance 불일치 시 fail-closed 단언.
-- [ ] **Step 2 (GREEN):** pairwise QA 게이트 모듈 및 `yadam-flow-live-identities.mjs` 연동 구현.
-- [ ] **Step 3:** focused 테스트 실행 후 커밋: `feat: pairwise identity distinctness gate`.
+- [x] **Step 1 (RED):** mock 크리틱 기반 pairwise samePerson 검출 시 needsRegen 마킹·리포트 스키마 검증·통과 시 승격 단언. provenance 불일치 시 fail-closed 단언.
+- [x] **Step 2 (GREEN):** pairwise QA 게이트 모듈 및 `yadam-flow-live-identities.mjs` 연동 구현.
+- [x] **Step 3:** focused 테스트 실행 후 커밋: `feat: pairwise identity distinctness gate`.
 
 ---
 
