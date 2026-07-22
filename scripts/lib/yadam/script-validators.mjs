@@ -206,7 +206,7 @@ export function checkLongSentences(text) {
   };
 }
 
-export function performAllChecks(text) {
+function performLegacyChecks(text) {
   const checks = [
     { name: "Hanja check", res: checkHanja(text) },
     { name: "Meta info check", res: checkMeta(text) },
@@ -229,6 +229,180 @@ export function performAllChecks(text) {
       name: c.name,
       passed: c.res.passed,
       violations: c.res.violations
+    }))
+  };
+}
+
+const LEGACY_SCRIPT_QA = {
+  dialogueRatioMin: 0.35,
+  endingRepeatLimit: 3,
+  endings: ["지요", "어요", "니까요", "군요", "네요", "습니다"],
+  derogatoryMax: 2,
+  longSentenceChars: 25,
+  longSentenceRatioMax: 0.20,
+  narrationBlockMax: 500,
+  timeRedundancyWindowChars: 200
+};
+
+const CHECK_NAMES = {
+  hanja: "Hanja check",
+  meta: "Meta info check",
+  quote_pair: "Smart quotes check",
+  adjacent_same_dialogue: "Adjacent same dialogue check",
+  seumnida_3: "습니다 3연속 check",
+  ending_repeat: "Ending repeat check",
+  derogatory: "Derogatory terms limit check",
+  dialogue_ratio: "Dialogue ratio check",
+  narration_block: "Narration 500 chars limit check",
+  double_conjunction: "Double conjunction check",
+  time_redundancy: "Time redundancy check",
+  long_sentence: "Long sentences check"
+};
+
+function indexSentences(sourceText) {
+  const text = String(sourceText || "");
+  const sentences = [];
+  const matcher = /[^.!?\n]+(?:[.!?]+|$)/gu;
+  let match;
+  while ((match = matcher.exec(text))) {
+    const value = match[0].trim();
+    if (!value) continue;
+    sentences.push({ text: value, start: match.index, end: matcher.lastIndex });
+  }
+  return sentences;
+}
+
+function makeViolation(checkId, scene, sentenceIndex, message) {
+  return {
+    checkId,
+    segmentId: scene?.segmentId ?? null,
+    sceneId: scene?.sceneId ?? null,
+    sentenceIndex: sentenceIndex ?? null,
+    severity: "warning",
+    message
+  };
+}
+
+function buildCheck(checkId, violations) {
+  return { name: CHECK_NAMES[checkId], passed: violations.length === 0, violations };
+}
+
+function endingFor(sentence, endings) {
+  for (const ending of endings) {
+    if (sentence.endsWith(ending) || sentence.endsWith(`${ending}.`)) return ending;
+  }
+  return null;
+}
+
+/**
+ * Runs QA against scene records while retaining the location of local violations.
+ */
+export function performSceneChecks(scenes, scriptQa = {}) {
+  const config = { ...LEGACY_SCRIPT_QA, ...scriptQa };
+  const indexedScenes = (scenes || []).map(scene => ({ ...scene, sentences: indexSentences(scene.sourceText) }));
+  const allText = indexedScenes.map(scene => scene.sourceText || "").join("\n\n");
+  const flattened = indexedScenes.flatMap(scene => scene.sentences.map((sentence, sentenceIndex) => ({ scene, sentence, sentenceIndex })));
+  const checks = [];
+
+  const hanja = [];
+  for (const row of flattened) {
+    for (const character of row.sentence.text.match(/[\u4e00-\u9fff]/gu) || []) {
+      hanja.push(makeViolation("hanja", row.scene, row.sentenceIndex, `Hanja character: ${character}`));
+    }
+  }
+  checks.push(buildCheck("hanja", hanja));
+
+  const meta = [];
+  indexedScenes.forEach(scene => {
+    if (!checkMeta(scene.sourceText || "").passed) {
+      meta.push(makeViolation("meta", scene, 0, checkMeta(scene.sourceText || "").violations[0]));
+    }
+  });
+  checks.push(buildCheck("meta", meta));
+
+  const quotePairs = [];
+  indexedScenes.forEach(scene => {
+    if (!checkQuotePairs(scene.sourceText || "").passed) {
+      quotePairs.push(makeViolation("quote_pair", scene, 0, checkQuotePairs(scene.sourceText || "").violations[0]));
+    }
+  });
+  checks.push(buildCheck("quote_pair", quotePairs));
+
+  const endingRepeat = [];
+  let repeatedEnding = null;
+  let repeats = 0;
+  for (const row of flattened) {
+    const ending = endingFor(row.sentence.text, config.endings);
+    if (ending && ending === repeatedEnding) repeats += 1;
+    else {
+      repeatedEnding = ending;
+      repeats = ending ? 1 : 0;
+    }
+    if (ending && repeats >= config.endingRepeatLimit) {
+      endingRepeat.push(makeViolation("ending_repeat", row.scene, row.sentenceIndex, `Ending "${ending}" repeated ${config.endingRepeatLimit} times consecutive: ${row.sentence.text}`));
+    }
+  }
+  checks.push(buildCheck("ending_repeat", endingRepeat));
+
+  const dialogueChars = Array.from(allText.matchAll(/[“"]([^”"]+)[”"]/gu)).reduce((total, match) => total + match[0].length, 0);
+  const dialogueRatio = allText.length ? dialogueChars / allText.length : 0;
+  const dialogueRatioViolations = dialogueRatio >= config.dialogueRatioMin
+    ? []
+    : [makeViolation("dialogue_ratio", null, null, `Dialogue ratio ${Math.round(dialogueRatio * 100)}% is below ${Math.round(config.dialogueRatioMin * 100)}%`)];
+  checks.push(buildCheck("dialogue_ratio", dialogueRatioViolations));
+
+  const longCount = flattened.filter(row => row.sentence.text.length > config.longSentenceChars).length;
+  const longRatio = flattened.length ? longCount / flattened.length : 0;
+  const longSentence = longRatio > config.longSentenceRatioMax
+    ? [makeViolation("long_sentence", null, null, `Too many long sentences: ${longCount}/${flattened.length} (${Math.round(longRatio * 100)}%)`)]
+    : [];
+  checks.push(buildCheck("long_sentence", longSentence));
+
+  const narrationBlock = [];
+  indexedScenes.forEach(scene => {
+    const narrationLength = (scene.sourceText || "").replace(/[“"][^”"]+[”"]/gu, "").trim().length;
+    if (narrationLength > config.narrationBlockMax) {
+      narrationBlock.push(makeViolation("narration_block", scene, 0, `Narration block exceeds ${config.narrationBlockMax} characters: ${narrationLength} chars`));
+    }
+  });
+  checks.push(buildCheck("narration_block", narrationBlock));
+
+  const localLegacyByCheck = [
+    ["adjacent_same_dialogue", checkAdjacentSameDialogue],
+    ["seumnida_3", checkSeumnida3],
+    ["double_conjunction", checkDoubleConjunction]
+  ];
+  for (const [checkId, check] of localLegacyByCheck) {
+    const violations = indexedScenes.flatMap(scene => {
+      const result = check(scene.sourceText || "");
+      return result.violations.map(message => {
+        const sentenceIndex = scene.sentences.findIndex(sentence => message.includes(sentence.text));
+        return makeViolation(checkId, scene, sentenceIndex === -1 ? 0 : sentenceIndex, message);
+      });
+    });
+    checks.push(buildCheck(checkId, violations));
+  }
+
+  const derogatory = checkDerogatory(allText).violations
+    .map(message => makeViolation("derogatory", null, null, message));
+  checks.push(buildCheck("derogatory", derogatory));
+
+  const timeRedundancy = checkTimeRedundancy(allText).violations
+    .map(message => makeViolation("time_redundancy", null, null, message));
+  checks.push(buildCheck("time_redundancy", timeRedundancy));
+
+  const violations = checks.flatMap(check => check.violations);
+  return { gateStatus: violations.length === 0 ? "pass" : "warning", checks, violations };
+}
+
+export function performAllChecks(text) {
+  const result = performSceneChecks([{ segmentId: null, sceneId: null, sourceText: text }], LEGACY_SCRIPT_QA);
+  return {
+    gateStatus: result.gateStatus,
+    checks: result.checks.map(check => ({
+      name: check.name,
+      passed: check.passed,
+      violations: check.violations.map(violation => violation.message)
     }))
   };
 }

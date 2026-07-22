@@ -17,6 +17,26 @@
     "instructionSourcePolicy": "absent-or-profile-pinned",
     "instructionSourcePins": {}
   },
+  "scriptQa": {
+    "dialogueRatioMin": 0.35,
+    "endingRepeatLimit": 3,
+    "endings": ["지요", "어요", "니까요", "군요", "네요", "습니다"],
+    "derogatoryMax": 2,
+    "longSentenceChars": 25,
+    "longSentenceRatioMax": 0.20,
+    "narrationBlockMax": 500,
+    "timeRedundancyWindowChars": 200,
+    "ruleRoutes": {
+      "ending_repeat": "ollama",
+      "long_sentence": "ollama",
+      "double_conjunction": "ollama",
+      "time_redundancy": "ollama",
+      "dialogue_ratio": "approval",
+      "hanja": "codex",
+      "meta": "codex",
+      "quote_pair": "deterministic"
+    }
+  },
   "tts": {
     "provider": "supertonic",
     "model": "supertonic-3",

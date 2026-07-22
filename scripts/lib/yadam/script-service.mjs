@@ -9,7 +9,7 @@ import { appendCompletedStoryFingerprint } from "./history-store.mjs";
 import { loadProfile } from "../pipeline/profile-registry.mjs";
 import { writeCanonicalJson } from "../pipeline/atomic-store.mjs";
 import { calculateByteSpans, renderFinalText } from "./canonical-script.mjs";
-import { performAllChecks } from "./script-validators.mjs";
+import { performSceneChecks } from "./script-validators.mjs";
 import { buildScenePlan } from "./scene-planning-service.mjs";
 
 export { generateConceptOptions, selectConcept } from "./concept-service.mjs";
@@ -107,7 +107,7 @@ export async function finalizeScriptPackage({ jobDir }) {
   const ftHash = sha256Bytes(Buffer.from(finalTextContent, "utf8"));
 
   // Build QA report
-  const checksResult = performAllChecks(finalTextContent);
+  const checksResult = performSceneChecks(scenes, profile.scriptQa);
   const qaReportPayload = {
     schemaVersion: "1.0.0",
     jobId: context.request.jobId,
@@ -157,7 +157,7 @@ export async function finalizeScriptPackage({ jobDir }) {
     logicalRole: "yadam.script.final_text",
     path: "script/final.txt",
     sha256: ftHash,
-    schemaVersion: "1.0.0",
+    schemaVersion: "1.1.0",
     producerStage: "finalization",
     gateStatus: "pass",
     dependencyHashes: {
@@ -185,7 +185,7 @@ export async function finalizeScriptPackage({ jobDir }) {
     logicalRole: "yadam.coverage.report",
     path: "script/coverage-report.json",
     sha256: covWrite.sha256,
-    schemaVersion: "1.0.0",
+    schemaVersion: "1.1.0",
     producerStage: "finalization",
     gateStatus: "pass",
     dependencyHashes: {
