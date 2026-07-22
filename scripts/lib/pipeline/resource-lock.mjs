@@ -39,6 +39,10 @@ export function resourceLockPath(workspaceRoot, resource) {
   return resolve(workspaceRoot, "exports", ".locks", filename);
 }
 
+function legacyResourceLockPath(workspaceRoot, resource) {
+  return resolve(workspaceRoot, "exports", ".locks", `${resource}.lock`);
+}
+
 function validateLockPath({ workspaceRoot, lockPath, resource }) {
   const expected = resourceLockPath(workspaceRoot, resource);
   if (resolve(lockPath) !== expected) {
@@ -70,7 +74,7 @@ async function removeCandidateBestEffort(path, candidateCleanupImpl) {
   }
 }
 
-async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl }) {
+async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl, publishedCleanupImpl }) {
   const lease = Object.freeze({
     schemaVersion: "1.0.0",
     leaseId: randomUUID(),
@@ -94,7 +98,19 @@ async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, 
   }
   await removeCandidateBestEffort(candidatePath, candidateCleanupImpl);
   if (publicationError) throw publicationError;
-  await callHook(hooks, "afterLeaseCreated", { lease });
+  try {
+    await callHook(hooks, "afterLeaseCreated", { lease });
+  } catch (error) {
+    try {
+      // The canonical entry is still our immutable publication. Unlink it
+      // exactly once; a replacement can appear only after this call returns,
+      // and this failed publisher performs no later operation on the path.
+      await publishedCleanupImpl(lockPath);
+    } catch (cleanupError) {
+      error.publicationCleanupError = cleanupError;
+    }
+    throw error;
+  }
   return lease;
 }
 
@@ -129,6 +145,32 @@ function reclaimableLease(record, staleAfterMs) {
   const acquiredAtMs = Number(record?.acquiredAtMs);
   const oldEnough = Number.isFinite(acquiredAtMs) && Date.now() - acquiredAtMs > staleAfterMs;
   return oldEnough && pidState(record?.pid) === "dead";
+}
+
+async function assertNoLegacyResourceNamespace({ workspaceRoot, lockPath, resource, staleAfterMs }) {
+  const legacyPath = legacyResourceLockPath(workspaceRoot, resource);
+  if (resolve(lockPath) === legacyPath) return;
+  let legacy;
+  try {
+    legacy = JSON.parse(await readFile(legacyPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw resourceLocked("legacy resource lock is indeterminate", {
+      current: { leaseId: "unknown", acquiredAtMs: 0, pid: 0 },
+      legacyPath
+    });
+  }
+  if (reclaimableLease(legacy, staleAfterMs)) {
+    throw Object.assign(new Error("stale legacy resource lock requires explicit migration"), {
+      code: "resource_lock_migration_required",
+      current: legacy,
+      legacyPath
+    });
+  }
+  throw resourceLocked(`legacy resource owned by ${legacy.ownerJobId}:${legacy.ownerStage}`, {
+    current: legacy,
+    legacyPath
+  });
 }
 
 function markerKey(value) {
@@ -166,7 +208,7 @@ function throwIfAborted(signal) {
   if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
 }
 
-async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observedLeaseId, hooks, signal, candidateCleanupImpl }) {
+async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observedLeaseId, hooks, signal, candidateCleanupImpl, publishedCleanupImpl }) {
   const marker = Object.freeze({
     schemaVersion: "1.0.0",
     reclaimId: randomUUID(),
@@ -221,7 +263,18 @@ async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observed
         targetPath = reclaimSuccessorPath(rootPath, existing);
         continue;
       }
-      await callHook(hooks, "afterReclaimPermitPublished", { marker, path: targetPath, predecessors });
+      try {
+        await callHook(hooks, "afterReclaimPermitPublished", { marker, path: targetPath, predecessors });
+      } catch (error) {
+        try {
+          // Like a main lease, this occupied immutable slot is still ours.
+          // Remove it exactly once before losing the only permit token.
+          await publishedCleanupImpl(targetPath);
+        } catch (cleanupError) {
+          error.publicationCleanupError = cleanupError;
+        }
+        throw error;
+      }
       result = Object.freeze({ marker, path: targetPath, predecessors: Object.freeze([...predecessors]) });
       break;
     }
@@ -234,12 +287,22 @@ async function acquireReclaimPermit({ lockPath, ownerJobId, ownerStage, observed
 }
 
 async function releaseReclaimPermit(permit, hooks) {
-  await callHook(hooks, "beforeReclaimPermitRelease", permit);
+  let hookError;
+  try {
+    await callHook(hooks, "beforeReclaimPermitRelease", permit);
+  } catch (error) {
+    hookError = error;
+  }
   // Reclaim nodes are immutable: contenders can only create the absent slot
   // or create a deterministic successor. Therefore the occupied path cannot
   // be replaced before this unlink, and no read-then-rm ownership CAS is used.
   await rm(permit.path);
-  await callHook(hooks, "afterReclaimPermitReleased", permit);
+  try {
+    await callHook(hooks, "afterReclaimPermitReleased", permit);
+  } catch (error) {
+    if (!hookError) hookError = error;
+  }
+  if (hookError) throw hookError;
 }
 
 async function cleanupDeadReclaimPredecessors(permit) {
@@ -363,11 +426,13 @@ export async function acquireResourceLock({
   debrisRetentionMs,
   debrisScanLimit,
   debrisRemoveLimit,
-  candidateCleanupImpl = rm
+  candidateCleanupImpl = rm,
+  publishedCleanupImpl = rm
 }) {
   throwIfAborted(signal);
   validateLockPath({ workspaceRoot, lockPath, resource });
   await mkdir(dirname(lockPath), { recursive: true });
+  await assertNoLegacyResourceNamespace({ workspaceRoot, lockPath, resource, staleAfterMs });
   await cleanupRetiredDebris({
     lockPath,
     resource,
@@ -376,7 +441,7 @@ export async function acquireResourceLock({
     removeLimit: debrisRemoveLimit
   });
   try {
-    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl });
+    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl, publishedCleanupImpl });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
   }
@@ -393,9 +458,11 @@ export async function acquireResourceLock({
     observedLeaseId: observed.leaseId,
     hooks,
     signal,
-    candidateCleanupImpl
+    candidateCleanupImpl,
+    publishedCleanupImpl
   });
   try {
+    throwIfAborted(signal);
     const current = await readLeaseRecord(lockPath);
     if (current.leaseId !== observed.leaseId || !reclaimableLease(current, staleAfterMs)) {
       throw resourceLocked(`resource owned by ${current.ownerJobId}:${current.ownerStage}`, { current });
@@ -410,7 +477,7 @@ export async function acquireResourceLock({
 
   throwIfAborted(signal);
   try {
-    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl });
+    return await createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl, publishedCleanupImpl });
   } catch (error) {
     if (error.code === "EEXIST") {
       throw resourceLocked("resource acquired by another contender");

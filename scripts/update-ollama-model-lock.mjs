@@ -25,6 +25,9 @@ function findTag(tags, model) {
   if (!tag || typeof tag.digest !== "string" || !DIGEST_PATTERN.test(tag.digest)) {
     throw reLockError("ollama_model_missing", `Ollama model tag is missing or invalid: ${model}`);
   }
+  if (!Number.isSafeInteger(tag.size) || tag.size <= 0) {
+    throw reLockError("ollama_model_size_mismatch", `Ollama model tag size is missing or invalid: ${model}`);
+  }
   return tag;
 }
 
@@ -151,13 +154,31 @@ export async function inspectOllamaModel({
   if (tagAfter.digest !== tagBefore.digest) {
     throw reLockError("ollama_model_tag_changed", "Ollama model tag digest changed during inspection");
   }
+  if (tagAfter.size !== tagBefore.size) {
+    throw reLockError("ollama_model_size_mismatch", "Ollama model tag size changed during inspection");
+  }
   if (acceptedNewDigest !== undefined && tagAfter.digest !== acceptedNewDigest) {
     throw reLockError("ollama_relock_confirmation_mismatch", "Observed digest does not match the explicitly accepted new digest");
   }
-  if (show.digest && show.digest !== tagAfter.digest) {
+  for (const identityField of ["name", "model"]) {
+    if (show[identityField] !== undefined && show[identityField] !== model) {
+      throw reLockError("ollama_model_name_mismatch", `Ollama show ${identityField} disagrees with the inspected tag`);
+    }
+  }
+  if (show.digest !== undefined && show.digest !== tagAfter.digest) {
     throw reLockError("ollama_model_digest_mismatch", "Ollama tags and show digests disagree");
   }
-  return { ...show, name: tagAfter.name, digest: tagAfter.digest, size: tagAfter.size };
+  if (show.size !== undefined && show.size !== tagAfter.size) {
+    throw reLockError("ollama_model_size_mismatch", "Ollama tags and show sizes disagree");
+  }
+  return {
+    ...show,
+    name: tagAfter.name,
+    digest: tagAfter.digest,
+    size: tagAfter.size,
+    tagDigestBefore: tagBefore.digest,
+    tagDigestAfter: tagAfter.digest
+  };
 }
 
 export async function updateOllamaLock({
@@ -187,26 +208,36 @@ export async function updateOllamaLock({
     if (expectedCurrentDigest !== currentLock.digest) {
       throw reLockError("ollama_relock_current_digest_mismatch", "Current lock digest changed before the locked compare-and-swap");
     }
-    const nextLock = observedInfo
-      ? {
-          schemaVersion: currentLock.schemaVersion,
-          model: observedInfo.name,
-          digest: observedInfo.digest,
-          sizeBytes: observedInfo.size,
-          quantization: observedInfo.details?.quantization_level,
-          capabilities: Array.isArray(observedInfo.capabilities) ? [...observedInfo.capabilities] : observedInfo.capabilities
-        }
-      : { ...currentLock, digest: observedDigest };
-    delete nextLock.modelLockHash;
-    if (observedInfo) {
-      // Reuse the lock validator through the public loader policy: model,
-      // quantization and capabilities remain fixed while inspected size may
-      // legitimately change with an explicitly accepted digest.
-      validateOllamaModelLock(nextLock);
-      verifyOllamaModelInfo(nextLock, observedInfo);
+    if (!observedInfo) {
+      throw reLockError("ollama_relock_confirmation_mismatch", "Stable Ollama inspection evidence is required before constructing a re-lock");
     }
+    const digestEvidence = [
+      acceptedNewDigest,
+      observedDigest,
+      observedInfo.digest,
+      observedInfo.tagDigestBefore,
+      observedInfo.tagDigestAfter
+    ];
+    for (const digest of digestEvidence) assertDigest(digest, "ollama_relock_confirmation_mismatch");
+    if (digestEvidence.some(digest => digest !== acceptedNewDigest)) {
+      throw reLockError("ollama_relock_confirmation_mismatch", "Accepted, observed, show, and tag digests must all match exactly");
+    }
+    const nextLock = {
+      schemaVersion: currentLock.schemaVersion,
+      model: observedInfo.name,
+      digest: observedInfo.digest,
+      sizeBytes: observedInfo.size,
+      quantization: observedInfo.details?.quantization_level,
+      capabilities: Array.isArray(observedInfo.capabilities) ? [...observedInfo.capabilities] : observedInfo.capabilities
+    };
+    delete nextLock.modelLockHash;
+    // Reuse the lock validator through the public loader policy: model,
+    // quantization and capabilities remain fixed while inspected size may
+    // legitimately change with an explicitly accepted digest.
+    validateOllamaModelLock(nextLock);
+    verifyOllamaModelInfo(nextLock, observedInfo);
     const result = { oldHash: currentLock.modelLockHash, newHash: hashCanonical(nextLock), lock: nextLock, written: false };
-    if (!observedInfo || !write) return result;
+    if (!write) return result;
     await writeCanonicalJson(resolve(workspaceRoot, LOCK_PATH), nextLock);
     return { ...result, written: true };
   });

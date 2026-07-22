@@ -25,6 +25,37 @@ import {
 const workspaceRoot = process.cwd();
 const DIGEST = "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c";
 
+function deferred() {
+  let resolve;
+  const promise = new Promise(resolvePromise => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
+const VALID_CRITIC_VALUE = {
+  scores: { contextMatch: 8, focalCharacterMatch: 8, eraWardrobeMatch: 8, colorStyleMatch: 8 },
+  flags: {
+    requiredFocalSubjectPresent: true,
+    unexpectedFocalSubject: false,
+    readableText: false,
+    watermark: false,
+    modernObject: false,
+    severeAnatomyDefect: false,
+    minorSafetyViolation: false,
+    reservedTextRectClear: null,
+    faceInTextRect: null,
+    criticalObjectInTextRect: null,
+    subjectPlacementMatch: null
+  }
+};
+
+const CRITIC_REQUEST = {
+  render: { seed: 1701 },
+  identity: {},
+  story: {},
+  composition: {},
+  purpose: "scene"
+};
+
 async function seedLockWorkspace(prefix = "ollama-lock-") {
   const root = await mkdtemp(join(tmpdir(), prefix));
   await mkdir(join(root, "config", "model-locks"), { recursive: true });
@@ -83,6 +114,8 @@ test("re-lock rebuilds mutable size metadata from the accepted stable inspection
     observedInfo: {
       name: current.model,
       digest: nextDigest,
+      tagDigestBefore: nextDigest,
+      tagDigestAfter: nextDigest,
       size: nextSize,
       details: { quantization_level: current.quantization },
       capabilities: current.capabilities
@@ -104,6 +137,8 @@ test("re-lock rebuilds mutable size metadata from the accepted stable inspection
       observedInfo: {
         name: current.model,
         digest: nextDigest,
+        tagDigestBefore: nextDigest,
+        tagDigestAfter: nextDigest,
         size: nextSize,
         details: { quantization_level: "Q8_0" },
         capabilities: current.capabilities
@@ -121,6 +156,8 @@ test("re-lock rebuilds mutable size metadata from the accepted stable inspection
       observedInfo: {
         name: current.model,
         digest: nextDigest,
+        tagDigestBefore: nextDigest,
+        tagDigestAfter: nextDigest,
         size: nextSize,
         details: { quantization_level: current.quantization },
         capabilities: current.capabilities.filter(capability => capability !== "vision")
@@ -129,6 +166,45 @@ test("re-lock rebuilds mutable size metadata from the accepted stable inspection
     }),
     error => error.code === "invalid_ollama_model_lock"
   );
+});
+
+test("direct re-lock callers cannot forge any member of the accepted digest evidence", async () => {
+  const accepted = "f".repeat(64);
+  const other = "e".repeat(64);
+  const mismatches = [
+    { label: "observed info", patch: { digest: other } },
+    { label: "tag before", patch: { tagDigestBefore: other } },
+    { label: "tag after", patch: { tagDigestAfter: other } },
+    { label: "missing tag before", patch: { tagDigestBefore: undefined } },
+    { label: "missing tag after", patch: { tagDigestAfter: undefined } }
+  ];
+
+  for (const { label, patch } of mismatches) {
+    const root = await seedLockWorkspace(`ollama-relock-direct-${label.replaceAll(" ", "-")}-`);
+    const current = await loadOllamaModelLock(root);
+    const observedInfo = {
+      name: current.model,
+      digest: accepted,
+      tagDigestBefore: accepted,
+      tagDigestAfter: accepted,
+      size: current.sizeBytes + 1,
+      details: { quantization_level: current.quantization },
+      capabilities: current.capabilities,
+      ...patch
+    };
+    await assert.rejects(
+      updateOllamaLock({
+        workspaceRoot: root,
+        expectedCurrentDigest: current.digest,
+        acceptedNewDigest: accepted,
+        observedDigest: accepted,
+        observedInfo
+      }),
+      error => error.code === "ollama_relock_confirmation_mismatch",
+      label
+    );
+    assert.equal((await loadOllamaModelLock(root)).digest, current.digest, label);
+  }
 });
 
 test("Ollama consumers reject a caller-supplied model that differs from the validated lock", async () => {
@@ -143,7 +219,10 @@ test("existing Ollama consumer call shapes load the shared lock internally", asy
   const requests = [];
   const critic = createOllamaVisionCritic({
     baseUrl: "http://127.0.0.1:11434",
-    fetchImpl: async (_url, options) => {
+    fetchImpl: async (url, options = {}) => {
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: "gemma4:12b", digest: DIGEST, size: 7556508396 }] });
+      }
       requests.push(JSON.parse(options.body));
       return new Response("", { status: 503 });
     }
@@ -154,6 +233,91 @@ test("existing Ollama consumer call shapes load the shared lock internally", asy
   });
   assert.equal(result.model, "gemma4:12b");
   assert.equal(requests[0].model, result.model);
+});
+
+test("vision critic proves the locked digest before and after one inference and returns it as provenance", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  const requests = [];
+  const critic = createOllamaVisionCritic({
+    baseUrl: "http://127.0.0.1:11434",
+    lock,
+    fetchImpl: async (url, options = {}) => {
+      requests.push({ url: String(url), body: options.body ? JSON.parse(options.body) : null });
+      if (String(url).endsWith("/api/tags")) {
+        return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+      }
+      return Response.json({ message: { content: JSON.stringify(VALID_CRITIC_VALUE) } });
+    }
+  });
+  const result = await critic.inspect({ imageBytes: Buffer.from("image"), request: CRITIC_REQUEST });
+
+  assert.equal(result.status, "ok");
+  assert.equal(result.modelDigest, lock.digest);
+  assert.deepEqual(requests.map(entry => new URL(entry.url).pathname), ["/api/tags", "/api/chat", "/api/tags"]);
+  assert.equal(requests.filter(entry => entry.url.endsWith("/api/chat")).length, 1);
+  assert.equal(requests[1].body.model, lock.model);
+  assert.equal(requests[1].body.model.includes("@sha256:"), false);
+});
+
+test("vision critic rejects D1-D2 and D1-D2-D1 external tag races around the actual inference", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  const d2 = "f".repeat(64);
+  for (const aba of [false, true]) {
+    let currentDigest = lock.digest;
+    let tagReads = 0;
+    let inferenceCalls = 0;
+    const inferenceStarted = deferred();
+    const allowInferenceResponse = deferred();
+    const critic = createOllamaVisionCritic({
+      baseUrl: "http://127.0.0.1:11434",
+      lock,
+      fetchImpl: async url => {
+        if (String(url).endsWith("/api/tags")) {
+          tagReads += 1;
+          const observedDigest = currentDigest;
+          if (aba && tagReads === 2) currentDigest = lock.digest;
+          return Response.json({ models: [{ name: lock.model, digest: observedDigest, size: lock.sizeBytes }] });
+        }
+        inferenceCalls += 1;
+        inferenceStarted.resolve();
+        await allowInferenceResponse.promise;
+        return Response.json({ message: { content: JSON.stringify(VALID_CRITIC_VALUE) } });
+      }
+    });
+
+    const pending = critic.inspect({ imageBytes: Buffer.from("image"), request: CRITIC_REQUEST });
+    await inferenceStarted.promise;
+    currentDigest = d2;
+    allowInferenceResponse.resolve();
+    const result = await pending;
+
+    assert.equal(result.status, "provenance_mismatch", aba ? "D1-D2-D1" : "D1-D2");
+    assert.equal(result.errorCode, "vision_model_digest_mismatch");
+    assert.equal(result.modelDigest, lock.digest);
+    assert.equal("value" in result, false);
+    assert.equal("responseHash" in result, false);
+    assert.equal(inferenceCalls, 1);
+    assert.equal(tagReads, 2);
+    assert.equal(currentDigest, aba ? lock.digest : d2);
+  }
+});
+
+test("vision critic bounds tag provenance responses before inference", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  let inferenceCalls = 0;
+  const critic = createOllamaVisionCritic({
+    baseUrl: "http://127.0.0.1:11434",
+    lock,
+    responseByteLimit: 128,
+    fetchImpl: async url => {
+      if (String(url).endsWith("/api/chat")) inferenceCalls += 1;
+      return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes, padding: "x".repeat(512) }] });
+    }
+  });
+  const result = await critic.inspect({ imageBytes: Buffer.from("image"), request: CRITIC_REQUEST });
+  assert.equal(result.status, "provenance_unavailable");
+  assert.equal(result.errorCode, "vision_tags_oversized");
+  assert.equal(inferenceCalls, 0);
 });
 
 test("the checked-in host example disables local Ollama text by default", async () => {
@@ -313,10 +477,12 @@ test("re-lock inspection requires a stable tag digest before and after show", as
       tagReads += 1;
       return Response.json({ models: [{ name: lock.model, digest: newDigest, size: lock.sizeBytes }] });
     }
-    return Response.json({ digest: newDigest, details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
+    return Response.json({ name: lock.model, digest: newDigest, size: lock.sizeBytes, details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
   };
   const observed = await inspectOllamaModel({ model: lock.model, acceptedNewDigest: newDigest, fetchImpl: stableFetch });
   assert.equal(observed.digest, newDigest);
+  assert.equal(observed.tagDigestBefore, newDigest);
+  assert.equal(observed.tagDigestAfter, newDigest);
   assert.equal(tagReads, 2);
 
   let changingReads = 0;
@@ -345,6 +511,52 @@ test("re-lock inspection requires a stable tag digest before and after show", as
       }
     }),
     error => error.code === "ollama_model_missing"
+  );
+});
+
+test("re-lock inspection rejects stable-digest metadata identity and size disagreement", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  const digest = "f".repeat(64);
+  for (const [label, showPatch, expectedCode] of [
+    ["show name", { name: "other:model" }, "ollama_model_name_mismatch"],
+    ["show model", { model: "other:model" }, "ollama_model_name_mismatch"],
+    ["show size", { size: lock.sizeBytes + 1 }, "ollama_model_size_mismatch"]
+  ]) {
+    await assert.rejects(
+      inspectOllamaModel({
+        model: lock.model,
+        acceptedNewDigest: digest,
+        fetchImpl: async url => url.endsWith("/api/tags")
+          ? Response.json({ models: [{ name: lock.model, digest, size: lock.sizeBytes }] })
+          : Response.json({
+              name: lock.model,
+              model: lock.model,
+              digest,
+              size: lock.sizeBytes,
+              details: { quantization_level: lock.quantization },
+              capabilities: lock.capabilities,
+              ...showPatch
+            })
+      }),
+      error => error.code === expectedCode,
+      label
+    );
+  }
+
+  let tagReads = 0;
+  await assert.rejects(
+    inspectOllamaModel({
+      model: lock.model,
+      acceptedNewDigest: digest,
+      fetchImpl: async url => {
+        if (url.endsWith("/api/show")) {
+          return Response.json({ digest, details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
+        }
+        tagReads += 1;
+        return Response.json({ models: [{ name: lock.model, digest, size: lock.sizeBytes + tagReads - 1 }] });
+      }
+    }),
+    error => error.code === "ollama_model_size_mismatch"
   );
 });
 

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
-import { acquireResourceLock, releaseResourceLock } from "../../scripts/lib/pipeline/resource-lock.mjs";
+import { acquireResourceLock, releaseResourceLock, resourceLockPath } from "../../scripts/lib/pipeline/resource-lock.mjs";
 
 function deferred() {
   let resolve;
@@ -86,6 +86,117 @@ test("published reclaim permit and successor lease survive candidate cleanup fai
   await releaseResourceLock(lease);
 });
 
+test("throwing lease publication hook unlinks only its own publication and cannot delete a replacement", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-hook-failure-"));
+  const lockPath = join(dir, "exports", ".locks", "gpu.lock");
+  const ownUnlinked = deferred();
+  const replacementPublished = deferred();
+  let cleanupCalls = 0;
+  const failed = acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "hook-failure",
+    ownerStage: "publish",
+    hooks: {
+      afterLeaseCreated() { throw Object.assign(new Error("injected lease hook failure"), { code: "injected_hook_failure" }); }
+    },
+    publishedCleanupImpl: async path => {
+      cleanupCalls += 1;
+      await rm(path);
+      ownUnlinked.resolve();
+      await withTimeout(replacementPublished.promise, "replacement lease publication");
+    }
+  }).then(value => ({ value }), error => ({ error }));
+
+  await withTimeout(ownUnlinked.promise, "failed lease publication cleanup");
+  const replacement = await acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "replacement",
+    ownerStage: "publish",
+    hooks: { afterLeaseCreated() { replacementPublished.resolve(); } }
+  });
+  const failedResult = await failed;
+  assert.equal(failedResult.error?.code, "injected_hook_failure");
+  assert.equal(cleanupCalls, 1);
+  assert.equal(JSON.parse(await readFile(lockPath, "utf8")).leaseId, replacement.leaseId);
+  await releaseResourceLock(replacement);
+});
+
+test("throwing reclaim publication hook unlinks only its own permit and cannot delete a replacement", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-reclaim-hook-failure-"));
+  const lockPath = await seedStaleLease(dir);
+  const ownUnlinked = deferred();
+  const replacementPublished = deferred();
+  const allowReplacement = deferred();
+  let replacementPath;
+  let cleanupCalls = 0;
+  const failed = acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "hook-failure",
+    ownerStage: "reclaim",
+    staleAfterMs: 1,
+    hooks: {
+      afterReclaimPermitPublished() { throw Object.assign(new Error("injected permit hook failure"), { code: "injected_hook_failure" }); }
+    },
+    publishedCleanupImpl: async path => {
+      cleanupCalls += 1;
+      await rm(path);
+      ownUnlinked.resolve();
+      await withTimeout(replacementPublished.promise, "replacement permit publication");
+    }
+  }).then(value => ({ value }), error => ({ error }));
+
+  await withTimeout(ownUnlinked.promise, "failed permit publication cleanup");
+  const replacementAttempt = acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath,
+    resource: "gpu",
+    ownerJobId: "replacement",
+    ownerStage: "reclaim",
+    staleAfterMs: 1,
+    hooks: {
+      async afterReclaimPermitPublished({ path }) {
+        replacementPath = path;
+        replacementPublished.resolve();
+        await withTimeout(allowReplacement.promise, "allow replacement reclaim");
+      }
+    }
+  });
+  const failedResult = await failed;
+  assert.equal(failedResult.error?.code, "injected_hook_failure");
+  assert.equal(cleanupCalls, 1);
+  assert.equal(JSON.parse(await readFile(replacementPath, "utf8")).ownerJobId, "replacement");
+  allowReplacement.resolve();
+  const replacement = await replacementAttempt;
+  await releaseResourceLock(replacement);
+});
+
+test("throwing permit release hook still removes the immutable permit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-release-hook-failure-"));
+  const lockPath = await seedStaleLease(dir);
+  const rootPath = reclaimRootPath(lockPath, "stale-lease");
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: dir,
+      lockPath,
+      resource: "gpu",
+      ownerJobId: "release-hook-failure",
+      ownerStage: "reclaim",
+      staleAfterMs: 1,
+      hooks: {
+        beforeReclaimPermitRelease() { throw Object.assign(new Error("injected release hook failure"), { code: "injected_hook_failure" }); }
+      }
+    }),
+    error => error.code === "injected_hook_failure"
+  );
+  await assert.rejects(readFile(rootPath, "utf8"), error => error.code === "ENOENT");
+});
+
 test("128-character resources use portable collision-resistant paths and recover successors", async () => {
   const dir = await mkdtemp(join(tmpdir(), "resource-long-name-"));
   const resourceA = `${"a".repeat(127)}b`;
@@ -136,6 +247,58 @@ test("128-character resources use portable collision-resistant paths and recover
   assert.equal(second.resource, resourceB);
   await releaseResourceLock(first);
   await releaseResourceLock(second);
+});
+
+test("65, 97, and 128 character resources never split from an existing legacy namespace", async () => {
+  for (const length of [65, 97, 128]) {
+    const resource = `r${"a".repeat(length - 1)}`;
+    for (const stale of [false, true]) {
+      const dir = await mkdtemp(join(tmpdir(), `resource-legacy-${length}-${stale ? "stale" : "live"}-`));
+      const locksDir = join(dir, "exports", ".locks");
+      await mkdir(locksDir, { recursive: true });
+      const legacyPath = join(locksDir, `${resource}.lock`);
+      const hashedPath = resourceLockPath(dir, resource);
+      assert.equal(hashedPath, portableLockPath(dir, resource));
+      assert.notEqual(hashedPath, legacyPath);
+      await writeFile(legacyPath, `${JSON.stringify({
+        schemaVersion: "1.0.0",
+        leaseId: `legacy-${length}`,
+        resource,
+        ownerJobId: stale ? "crashed-legacy" : "live-legacy",
+        ownerStage: "legacy",
+        pid: stale ? 2147483647 : process.pid,
+        acquiredAtMs: stale ? 0 : Date.now(),
+        lockPath: legacyPath
+      })}\n`);
+
+      await assert.rejects(
+        acquireResourceLock({
+          workspaceRoot: dir,
+          lockPath: hashedPath,
+          resource,
+          ownerJobId: "new-namespace-contender",
+          ownerStage: "migration",
+          staleAfterMs: 1
+        }),
+        error => stale
+          ? error.code === "resource_lock_migration_required"
+          : error.code === "resource_locked",
+        `${length}:${stale ? "stale" : "live"}`
+      );
+      await assert.rejects(readFile(hashedPath, "utf8"), error => error.code === "ENOENT");
+      assert.equal(JSON.parse(await readFile(legacyPath, "utf8")).leaseId, `legacy-${length}`);
+    }
+  }
+});
+
+test("64-character and shorter resources preserve their literal lock path compatibility", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "resource-short-compat-"));
+  const resource = "s".repeat(64);
+  const lockPath = join(dir, "exports", ".locks", `${resource}.lock`);
+  assert.equal(resourceLockPath(dir, resource), lockPath);
+  const lease = await acquireResourceLock({ workspaceRoot: dir, lockPath, resource, ownerJobId: "short", ownerStage: "compat" });
+  assert.equal(lease.lockPath, lockPath);
+  await releaseResourceLock(lease);
 });
 
 test("one workspace GPU lease serializes different jobs", async () => {
@@ -479,6 +642,30 @@ test("reclaim traversal fails closed on cycles and observes cancellation", async
     error => error.code === "cancelled"
   );
   assert.equal(JSON.parse(await readFile(cancelledPath, "utf8")).leaseId, "stale-lease");
+});
+
+test("abort immediately after reclaim permit publication leaves the stale main lease untouched", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-post-permit-cancel-"));
+  const lockPath = await seedStaleLease(dir);
+  const rootPath = reclaimRootPath(lockPath, "stale-lease");
+  const controller = new AbortController();
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: dir,
+      lockPath,
+      resource: "gpu",
+      ownerJobId: "cancelled-after-publication",
+      ownerStage: "recovery",
+      staleAfterMs: 1,
+      signal: controller.signal,
+      hooks: {
+        afterReclaimPermitPublished() { controller.abort(); }
+      }
+    }),
+    error => error.code === "cancelled"
+  );
+  assert.equal(JSON.parse(await readFile(lockPath, "utf8")).leaseId, "stale-lease");
+  await assert.rejects(readFile(rootPath, "utf8"), error => error.code === "ENOENT");
 });
 
 test("reclaim traversal has a strict depth bound", async () => {
