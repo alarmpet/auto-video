@@ -20,7 +20,7 @@
   "scriptQa": {
     "dialogueRatioMin": 0.35,
     "endingRepeatLimit": 3,
-    "endings": ["지요", "어요", "니까요", "군요", "네요", "습니다"],
+    "endings": ["지요", "대요", "을까요", "군요", "어요", "습니다"],
     "derogatoryMax": 2,
     "longSentenceChars": 25,
     "longSentenceRatioMax": 0.20,

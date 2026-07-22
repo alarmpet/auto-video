@@ -109,7 +109,7 @@ export async function finalizeScriptPackage({ jobDir }) {
   // Build QA report
   const checksResult = performSceneChecks(scenes, profile.scriptQa);
   const qaReportPayload = {
-    schemaVersion: "1.0.0",
+    schemaVersion: "1.1.0",
     jobId: context.request.jobId,
     stageId: "yadam.script.qa.v1",
     inputHash: ssWrite.sha256,
@@ -157,7 +157,7 @@ export async function finalizeScriptPackage({ jobDir }) {
     logicalRole: "yadam.script.final_text",
     path: "script/final.txt",
     sha256: ftHash,
-    schemaVersion: "1.1.0",
+    schemaVersion: "1.0.0",
     producerStage: "finalization",
     gateStatus: "pass",
     dependencyHashes: {
@@ -185,7 +185,7 @@ export async function finalizeScriptPackage({ jobDir }) {
     logicalRole: "yadam.coverage.report",
     path: "script/coverage-report.json",
     sha256: covWrite.sha256,
-    schemaVersion: "1.1.0",
+    schemaVersion: "1.0.0",
     producerStage: "finalization",
     gateStatus: "pass",
     dependencyHashes: {

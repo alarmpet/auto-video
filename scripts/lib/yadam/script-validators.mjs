@@ -272,6 +272,33 @@ function indexSentences(sourceText) {
   return sentences;
 }
 
+function sentenceIndexAt(sentences, offset) {
+  const index = sentences.findIndex(sentence => offset >= sentence.start && offset < sentence.end);
+  return index === -1 ? Math.max(0, sentences.findIndex(sentence => sentence.start >= offset)) : index;
+}
+
+function narrationSentences(scene) {
+  const text = String(scene.sourceText || "");
+  const rows = [];
+  let offset = 0;
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (trimmed && !trimmed.startsWith('"') && !trimmed.startsWith("“")) {
+      for (const sentence of indexSentences(line)) {
+        const sentenceOffset = offset + sentence.start;
+        rows.push({
+          scene,
+          sentence,
+          sentenceIndex: sentenceIndexAt(scene.sentences, sentenceOffset),
+          offset: sentenceOffset
+        });
+      }
+    }
+    offset += line.length + (text.slice(offset + line.length, offset + line.length + 2) === "\r\n" ? 2 : 1);
+  }
+  return rows;
+}
+
 function makeViolation(checkId, scene, sentenceIndex, message) {
   return {
     checkId,
@@ -314,24 +341,36 @@ export function performSceneChecks(scenes, scriptQa = {}) {
 
   const meta = [];
   indexedScenes.forEach(scene => {
-    if (!checkMeta(scene.sourceText || "").passed) {
-      meta.push(makeViolation("meta", scene, 0, checkMeta(scene.sourceText || "").violations[0]));
-    }
+    const lines = String(scene.sourceText || "").split(/\r?\n/u);
+    let offset = 0;
+    lines.forEach((line, lineIndex) => {
+      const message = checkMeta(line).violations[0];
+      if (message) meta.push(makeViolation("meta", scene, sentenceIndexAt(scene.sentences, offset), message.replace("Line 1", `Line ${lineIndex + 1}`)));
+      offset += line.length + 1;
+    });
   });
   checks.push(buildCheck("meta", meta));
 
   const quotePairs = [];
   indexedScenes.forEach(scene => {
-    if (!checkQuotePairs(scene.sourceText || "").passed) {
-      quotePairs.push(makeViolation("quote_pair", scene, 0, checkQuotePairs(scene.sourceText || "").violations[0]));
-    }
+    const text = String(scene.sourceText || "");
+    const result = checkQuotePairs(text);
+    const locations = [
+      ...Array.from(text.matchAll(/“/gu), match => match.index),
+      ...Array.from(text.matchAll(/”/gu), match => match.index),
+      ...Array.from(text.matchAll(/"/gu), match => match.index)
+    ];
+    result.violations.forEach(message => {
+      const offset = locations.at(-1) ?? 0;
+      quotePairs.push(makeViolation("quote_pair", scene, sentenceIndexAt(scene.sentences, offset), message));
+    });
   });
   checks.push(buildCheck("quote_pair", quotePairs));
 
   const endingRepeat = [];
   let repeatedEnding = null;
   let repeats = 0;
-  for (const row of flattened) {
+  for (const row of indexedScenes.flatMap(narrationSentences)) {
     const ending = endingFor(row.sentence.text, config.endings);
     if (ending && ending === repeatedEnding) repeats += 1;
     else {
@@ -360,35 +399,91 @@ export function performSceneChecks(scenes, scriptQa = {}) {
 
   const narrationBlock = [];
   indexedScenes.forEach(scene => {
-    const narrationLength = (scene.sourceText || "").replace(/[“"][^”"]+[”"]/gu, "").trim().length;
-    if (narrationLength > config.narrationBlockMax) {
-      narrationBlock.push(makeViolation("narration_block", scene, 0, `Narration block exceeds ${config.narrationBlockMax} characters: ${narrationLength} chars`));
+    const text = String(scene.sourceText || "");
+    const dialogueMatcher = /[“"][^”"]+[”"]/gu;
+    let blockStart = 0;
+    const evaluateBlock = blockEnd => {
+      const block = text.slice(blockStart, blockEnd);
+      const trimmed = block.trim();
+      if (trimmed.length > config.narrationBlockMax) {
+        const offset = blockStart + block.indexOf(trimmed);
+        narrationBlock.push(makeViolation("narration_block", scene, sentenceIndexAt(scene.sentences, offset), `Narration block exceeds ${config.narrationBlockMax} characters: ${trimmed.length} chars`));
+      }
+    };
+    for (const match of text.matchAll(dialogueMatcher)) {
+      evaluateBlock(match.index);
+      blockStart = match.index + match[0].length;
     }
+    evaluateBlock(text.length);
   });
   checks.push(buildCheck("narration_block", narrationBlock));
 
-  const localLegacyByCheck = [
-    ["adjacent_same_dialogue", checkAdjacentSameDialogue],
-    ["seumnida_3", checkSeumnida3],
-    ["double_conjunction", checkDoubleConjunction]
-  ];
-  for (const [checkId, check] of localLegacyByCheck) {
-    const violations = indexedScenes.flatMap(scene => {
-      const result = check(scene.sourceText || "");
-      return result.violations.map(message => {
-        const sentenceIndex = scene.sentences.findIndex(sentence => message.includes(sentence.text));
-        return makeViolation(checkId, scene, sentenceIndex === -1 ? 0 : sentenceIndex, message);
-      });
-    });
-    checks.push(buildCheck(checkId, violations));
-  }
+  const adjacent = [];
+  indexedScenes.forEach(scene => {
+    const dialogues = Array.from(String(scene.sourceText || "").matchAll(/[“"]([^”"]+)[”"]/gu));
+    for (let index = 1; index < dialogues.length; index += 1) {
+      if (dialogues[index][1].trim() === dialogues[index - 1][1].trim()) {
+        adjacent.push(makeViolation("adjacent_same_dialogue", scene, sentenceIndexAt(scene.sentences, dialogues[index].index), `Adjacent same dialogue: "${dialogues[index][1].trim()}"`));
+      }
+    }
+  });
+  checks.push(buildCheck("adjacent_same_dialogue", adjacent));
 
-  const derogatory = checkDerogatory(allText).violations
-    .map(message => makeViolation("derogatory", null, null, message));
+  const seumnida = [];
+  indexedScenes.forEach(scene => {
+    let consecutive = 0;
+    for (const row of narrationSentences(scene)) {
+      if (row.sentence.text.endsWith("습니다") || row.sentence.text.endsWith("습니다.")) {
+        consecutive += 1;
+        if (consecutive >= 3) seumnida.push(makeViolation("seumnida_3", scene, row.sentenceIndex, `Three consecutive "습니다": ${row.sentence.text}`));
+      } else consecutive = 0;
+    }
+  });
+  checks.push(buildCheck("seumnida_3", seumnida));
+
+  const conjunction = [];
+  const conjunctionPatterns = [
+    { regex: /그렇다면.*면/u, label: "이중 조건절" },
+    { regex: /그리고.*그리고/u, label: "그리고 반복" },
+    { regex: /그래서.*그래서/u, label: "그래서 반복" },
+    { regex: /하지만.*하지만/u, label: "하지만 반복" }
+  ];
+  for (const row of flattened) {
+    for (const pattern of conjunctionPatterns) {
+      if (pattern.regex.test(row.sentence.text)) conjunction.push(makeViolation("double_conjunction", row.scene, row.sentenceIndex, `${pattern.label}: ${row.sentence.text}`));
+    }
+  }
+  checks.push(buildCheck("double_conjunction", conjunction));
+
+  const derogatoryMatches = [];
+  const insultPattern = /(?:이|저|그|계집|같은|미친|어린|독한)\s*년(?![가-힣])/gu;
+  indexedScenes.forEach(scene => {
+    for (const match of String(scene.sourceText || "").matchAll(insultPattern)) derogatoryMatches.push({ scene, offset: match.index });
+  });
+  const derogatory = derogatoryMatches.length > config.derogatoryMax
+    ? derogatoryMatches.slice(config.derogatoryMax).map(match => makeViolation("derogatory", match.scene, sentenceIndexAt(match.scene.sentences, match.offset), `Derogatory term limit exceeded: found ${derogatoryMatches.length} times`))
+    : [];
   checks.push(buildCheck("derogatory", derogatory));
 
-  const timeRedundancy = checkTimeRedundancy(allText).violations
-    .map(message => makeViolation("time_redundancy", null, null, message));
+  const timeGroups = [["삼 년", "3년", "봄이 세 번", "세 해"], ["일 년", "1년", "한 해"], ["하루", "한 날"]];
+  const timeRedundancy = [];
+  for (const group of timeGroups) {
+    const occurrences = [];
+    indexedScenes.forEach(scene => group.forEach(term => {
+      let offset = String(scene.sourceText || "").indexOf(term);
+      while (offset !== -1) {
+        occurrences.push({ scene, term, offset });
+        offset = String(scene.sourceText || "").indexOf(term, offset + 1);
+      }
+    }));
+    occurrences.sort((left, right) => left.scene.ordinal - right.scene.ordinal || left.offset - right.offset);
+    for (let index = 1; index < occurrences.length; index += 1) {
+      const previous = occurrences[index - 1];
+      const current = occurrences[index];
+      const distance = previous.scene === current.scene ? current.offset - previous.offset : Infinity;
+      if (distance < config.timeRedundancyWindowChars) timeRedundancy.push(makeViolation("time_redundancy", current.scene, sentenceIndexAt(current.scene.sentences, current.offset), `Time redundancy: "${previous.term}" and "${current.term}" within ${config.timeRedundancyWindowChars} chars`));
+    }
+  }
   checks.push(buildCheck("time_redundancy", timeRedundancy));
 
   const violations = checks.flatMap(check => check.violations);
@@ -396,13 +491,5 @@ export function performSceneChecks(scenes, scriptQa = {}) {
 }
 
 export function performAllChecks(text) {
-  const result = performSceneChecks([{ segmentId: null, sceneId: null, sourceText: text }], LEGACY_SCRIPT_QA);
-  return {
-    gateStatus: result.gateStatus,
-    checks: result.checks.map(check => ({
-      name: check.name,
-      passed: check.passed,
-      violations: check.violations.map(violation => violation.message)
-    }))
-  };
+  return performLegacyChecks(text);
 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { performSceneChecks } from "../../scripts/lib/yadam/script-validators.mjs";
+import { readFile } from "node:fs/promises";
+import Ajv2020 from "ajv/dist/2020.js";
+import { performAllChecks, performSceneChecks } from "../../scripts/lib/yadam/script-validators.mjs";
 
 const SCRIPT_QA = {
   dialogueRatioMin: 0.35,
@@ -40,4 +42,59 @@ test("dialogue ratio is script-scoped and never a local text target", () => {
   assert.equal(violation.sceneId, null);
   assert.equal(violation.sentenceIndex, null);
   assert.equal(violation.severity, "warning");
+});
+
+test("local violations retain the sentence where they occur", () => {
+  const result = performSceneChecks([
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sourceText: "첫 문장입니다. 둘째 문장입니다.\n[메타]\n\"셋째 문장입니다. 넷째 문장입니다."
+    }
+  ], SCRIPT_QA);
+
+  for (const checkId of ["meta", "quote_pair"]) {
+    const violation = result.violations.find(row => row.checkId === checkId);
+    assert.equal(violation.sentenceIndex, 2, `${checkId} must identify the third sentence`);
+  }
+});
+
+test("a later narration block identifies its own first sentence", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: '첫째. "대사입니다." 둘째 문장입니다.' }
+  ], { ...SCRIPT_QA, narrationBlockMax: 5 });
+  const violation = result.violations.find(row => row.checkId === "narration_block");
+
+  assert.equal(violation.sentenceIndex, 2);
+});
+
+test("legacy wrapper preserves the original check order and dialogue exclusion", () => {
+  const result = performAllChecks('"같은 대사입니다."\n"같은 대사입니다."\n문장입니다.');
+
+  assert.deepEqual(result.checks.map(check => check.name), [
+    "Hanja check", "Meta info check", "Smart quotes check", "Adjacent same dialogue check",
+    "습니다 3연속 check", "Ending repeat check", "Derogatory terms limit check",
+    "Dialogue ratio check", "Narration 500 chars limit check", "Double conjunction check",
+    "Time redundancy check", "Long sentences check"
+  ]);
+  assert.deepEqual(result.checks.find(check => check.name === "Ending repeat check").violations, []);
+  assert.deepEqual(result.checks.find(check => check.name === "Adjacent same dialogue check").violations, [
+    'Adjacent same dialogue: "같은 대사입니다."'
+  ]);
+});
+
+test("production QA reports use structured schema 1.1.0 while other artifacts stay 1.0.0", async () => {
+  const source = await readFile(new URL("../../scripts/lib/yadam/script-service.mjs", import.meta.url), "utf8");
+
+  assert.match(source, /const qaReportPayload = \{\s*schemaVersion: "1\.1\.0"/u);
+  assert.match(source, /logicalRole: "yadam\.script\.final_text",[\s\S]*?schemaVersion: "1\.0\.0"/u);
+  assert.match(source, /artifactId: "yadam-coverage-report",[\s\S]*?schemaVersion: "1\.0\.0"/u);
+});
+
+test("the schema accepts the structured production QA payload", async () => {
+  const schema = JSON.parse(await readFile(new URL("../../schemas/yadam/qa-report.schema.json", import.meta.url), "utf8"));
+  const result = performSceneChecks([{ segmentId: "segment-01", sceneId: "scene-01", sourceText: "Narration only." }], SCRIPT_QA);
+  const validate = new Ajv2020({ strict: false }).compile(schema);
+
+  assert.equal(validate({ schemaVersion: "1.1.0", jobId: "job-01", stageId: "yadam.script.qa.v1", inputHash: "a".repeat(64), gateStatus: result.gateStatus, checks: result.checks }), true, JSON.stringify(validate.errors));
 });
