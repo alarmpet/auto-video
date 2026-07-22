@@ -87,6 +87,7 @@ test("production QA reports use structured schema 1.1.0 while other artifacts st
   const source = await readFile(new URL("../../scripts/lib/yadam/script-service.mjs", import.meta.url), "utf8");
 
   assert.match(source, /const qaReportPayload = \{\s*schemaVersion: "1\.1\.0"/u);
+  assert.match(source, /artifactId: "yadam-qa-report",[\s\S]*?schemaVersion: "1\.1\.0"/u);
   assert.match(source, /logicalRole: "yadam\.script\.final_text",[\s\S]*?schemaVersion: "1\.0\.0"/u);
   assert.match(source, /artifactId: "yadam-coverage-report",[\s\S]*?schemaVersion: "1\.0\.0"/u);
 });

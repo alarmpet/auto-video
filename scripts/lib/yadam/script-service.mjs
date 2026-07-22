@@ -171,7 +171,7 @@ export async function finalizeScriptPackage({ jobDir }) {
     logicalRole: "yadam.script.qa",
     path: "script/qa-report.json",
     sha256: qaWrite.sha256,
-    schemaVersion: "1.0.0",
+    schemaVersion: "1.1.0",
     producerStage: "finalization",
     gateStatus: checksResult.gateStatus,
     dependencyHashes: {
