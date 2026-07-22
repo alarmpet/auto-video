@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://auto-video.local/schemas/yadam/local-style-repair.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repairedText"],
+  "properties": {
+    "repairedText": { "type": "string", "minLength": 1 }
+  }
+}
