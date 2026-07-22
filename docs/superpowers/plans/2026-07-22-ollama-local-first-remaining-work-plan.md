@@ -291,7 +291,7 @@ Review only request determinism, schema validation, digest provenance, one GPU o
 - `classifyRepairRoute({ violation, profile, ollamaEnabled, ollamaAvailable }) -> { route, targetId, budget, fallback, reason }`.
 - `budget` is the only call-count authority; tier policy selects Codex effort only.
 
-- [ ] **Step 1: Write and run the RED route matrix**
+- [x] **Step 1: Write and run the RED route matrix** — `test/yadam/llm-route-policy.test.mjs` (10 tests) written before `llm-route-policy.mjs` existed.
 
 ```js
 assert.deepEqual(route(ENDING_WARNING).budget, { ollamaAttempts: 1, codexAttempts: 0 });
@@ -304,11 +304,11 @@ assert.equal(route(SCOPE_FAILURE).route, "needs_review");
 node --test test/yadam/llm-route-policy.test.mjs
 ```
 
-- [ ] **Step 2: Implement checkId routing and target-aware metrics**
+- [x] **Step 2: Implement checkId routing and target-aware metrics** — `classifyRepairRoute` implemented; `llm-metrics.mjs` identity extended to `(jobId, stageId, targetId, attempt)` with `route`/`modelDigest`/`promotionOutcome`/`rejectedBy` fields (default null, backward compatible). Note: real script-validator violations do not yet carry `severity`/`failureClass` — that classification is Task 4's job when `bounded-repair.mjs` constructs the `violation` object from raw validator output; this task's route policy is a pure function operating on that assumed shape.
 
 Metrics identity becomes `(jobId, stageId, targetId, attempt)` and records `route`, `modelDigest`, `promotionOutcome`, `rejectedBy`, and real/null token source.
 
-- [ ] **Step 3: Verify retry ownership and commit**
+- [x] **Step 3: Verify retry ownership and commit** — committed at `3595d7c` ("feat: bound local repair routing"). 27 tests across `llm-route-policy`, `llm-policy`, `llm-escalation`, `llm-metrics` all pass.
 
 ```powershell
 node --test test/yadam/llm-route-policy.test.mjs test/yadam/llm-policy.test.mjs test/yadam/llm-escalation.test.mjs test/yadam/llm-metrics.test.mjs
