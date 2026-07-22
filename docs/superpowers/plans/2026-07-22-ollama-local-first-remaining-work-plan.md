@@ -336,7 +336,7 @@ Review only the route matrix, total attempt ceiling, and metric identity.
 - `buildRepairEnvelope({ segment, violations, invariants })` exposes only the failed sentence and immediate neighbors.
 - `validateRepairCandidate(...)` returns accepted candidate or the byte-identical original with `rejectedBy`.
 
-- [ ] **Step 1: Write RED tests for scope, identity, QA delta, and approval boundary**
+- [x] **Step 1: Write RED tests for scope, identity, QA delta, and approval boundary** — `test/yadam/local-style-repair.test.mjs` (10 tests) and `test/yadam/bounded-repair.test.mjs` (9 tests) written before the corresponding modules existed.
 
 ```js
 assert.deepEqual(envelope.sentences.map(x => x.sentenceIndex), [1, 2, 3]);
@@ -345,7 +345,7 @@ assert.equal(validate(OUT_OF_SCOPE).failureClass, "scope_violation");
 await assert.rejects(() => repairAfterApproval2(), { code: "repair_after_approval_forbidden" });
 ```
 
-- [ ] **Step 2: Confirm RED, implement closed schema and strict validator**
+- [x] **Step 2: Confirm RED, implement closed schema and strict validator** — `repair-validator.mjs` implements `classifyViolation`/`buildRepairEnvelope`/`validateRepairCandidate` against script-validators.mjs's real (warning/style-only) violation shape; `schemas/yadam/local-style-repair.schema.json` + `prompts/yadam/local-style-repair.md` added.
 
 ```powershell
 node --test test/yadam/bounded-repair.test.mjs test/yadam/local-style-repair.test.mjs
@@ -353,7 +353,7 @@ node --test test/yadam/bounded-repair.test.mjs test/yadam/local-style-repair.tes
 
 Candidate acceptance requires exact target/input/original hashes, unchanged immutable names/facts, zero new critical or non-target warnings, and a strict decrease in target violations.
 
-- [ ] **Step 3: Insert repair before write/registration and verify**
+- [x] **Step 3: Insert repair before write/registration and verify** — committed at `ece6d00` ("feat: repair warnings before segment registration"). Wired into `finalizeScriptPackage` (script-service.mjs) — the actual point where scenes are assembled, checked, and registered — not `segment-drafter.mjs`, which never calls `performSceneChecks` and only writes raw per-segment drafts; several checks (dialogue ratio, ending repetition, time redundancy) are inherently cross-scene and can't be evaluated at per-segment draft time. `test/yadam/e2e-mock.test.mjs` still passes end-to-end through `final_script_qa`. 24 focused tests pass across `bounded-repair`, `local-style-repair`, `segment-context-card`, `e2e-mock`.
 
 ```powershell
 node --test test/yadam/bounded-repair.test.mjs test/yadam/local-style-repair.test.mjs test/yadam/segment-context-card.test.mjs test/yadam/e2e-mock.test.mjs
