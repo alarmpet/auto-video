@@ -59,6 +59,32 @@ test("local violations retain the sentence where they occur", () => {
   }
 });
 
+test("quote pair violations locate their own unmatched quote types across sentences", () => {
+  const result = performSceneChecks([
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sourceText: "\u201cAn unmatched smart opening is here. A separate standard quote is \"unmatched."
+    }
+  ], SCRIPT_QA);
+  const violations = result.violations.filter(row => row.checkId === "quote_pair");
+
+  assert.deepEqual(violations.map(({ sentenceIndex, message }) => ({ sentenceIndex, message })), [
+    { sentenceIndex: 0, message: "Smart quotes mismatch: open 1 vs close 0" },
+    { sentenceIndex: 1, message: "Standard quotes are odd: 1" }
+  ]);
+});
+
+test("smart quote closing imbalances locate the first unmatched closing quote", () => {
+  const result = performSceneChecks([
+    { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: "\u201dAn unmatched closing quote. \u201cA matched quote.\u201d" }
+  ], SCRIPT_QA);
+  const violation = result.violations.find(row => row.checkId === "quote_pair");
+
+  assert.equal(violation.sentenceIndex, 0);
+  assert.equal(violation.message, "Smart quotes mismatch: open 1 vs close 2");
+});
+
 test("a later narration block identifies its own first sentence", () => {
   const result = performSceneChecks([
     { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: '첫째. "대사입니다." 둘째 문장입니다.' }
@@ -81,6 +107,16 @@ test("legacy wrapper preserves the original check order and dialogue exclusion",
   assert.deepEqual(result.checks.find(check => check.name === "Adjacent same dialogue check").violations, [
     'Adjacent same dialogue: "같은 대사입니다."'
   ]);
+});
+
+test("legacy structured defaults preserve the original ending repeat list", () => {
+  const source = readFile(new URL("../../scripts/lib/yadam/script-validators.mjs", import.meta.url), "utf8");
+
+  return source.then(contents => {
+    const legacyConfig = contents.match(/const LEGACY_SCRIPT_QA = \{[\s\S]*?\n\};/u)?.[0] || "";
+    assert.match(legacyConfig, /endings: \["지요", "어요", "을까요", "군요", "네요", "습니다"\]/u);
+    assert.doesNotMatch(legacyConfig, /"니까요"/u);
+  });
 });
 
 test("production QA reports use structured schema 1.1.0 while other artifacts stay 1.0.0", async () => {

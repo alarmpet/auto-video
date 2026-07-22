@@ -236,7 +236,7 @@ function performLegacyChecks(text) {
 const LEGACY_SCRIPT_QA = {
   dialogueRatioMin: 0.35,
   endingRepeatLimit: 3,
-  endings: ["지요", "어요", "니까요", "군요", "네요", "습니다"],
+  endings: ["지요", "어요", "을까요", "군요", "네요", "습니다"],
   derogatoryMax: 2,
   longSentenceChars: 25,
   longSentenceRatioMax: 0.20,
@@ -321,6 +321,32 @@ function endingFor(sentence, endings) {
   return null;
 }
 
+function quotePairMismatches(text) {
+  const smartOpens = (text.match(/“/gu) || []).length;
+  const smartCloses = (text.match(/”/gu) || []).length;
+  const standardQuotes = Array.from(text.matchAll(/"/gu), match => match.index);
+  const unmatchedSmartOpens = [];
+  const unmatchedSmartCloses = [];
+
+  for (const match of text.matchAll(/[“”]/gu)) {
+    if (match[0] === "“") unmatchedSmartOpens.push(match.index);
+    else if (unmatchedSmartOpens.length) unmatchedSmartOpens.pop();
+    else unmatchedSmartCloses.push(match.index);
+  }
+
+  const mismatches = [];
+  if (smartOpens !== smartCloses) {
+    mismatches.push({
+      message: `Smart quotes mismatch: open ${smartOpens} vs close ${smartCloses}`,
+      offset: unmatchedSmartCloses[0] ?? unmatchedSmartOpens.at(-1) ?? 0
+    });
+  }
+  if (standardQuotes.length % 2 !== 0) {
+    mismatches.push({ message: `Standard quotes are odd: ${standardQuotes.length}`, offset: standardQuotes.at(-1) ?? 0 });
+  }
+  return mismatches;
+}
+
 /**
  * Runs QA against scene records while retaining the location of local violations.
  */
@@ -354,14 +380,7 @@ export function performSceneChecks(scenes, scriptQa = {}) {
   const quotePairs = [];
   indexedScenes.forEach(scene => {
     const text = String(scene.sourceText || "");
-    const result = checkQuotePairs(text);
-    const locations = [
-      ...Array.from(text.matchAll(/“/gu), match => match.index),
-      ...Array.from(text.matchAll(/”/gu), match => match.index),
-      ...Array.from(text.matchAll(/"/gu), match => match.index)
-    ];
-    result.violations.forEach(message => {
-      const offset = locations.at(-1) ?? 0;
+    quotePairMismatches(text).forEach(({ message, offset }) => {
       quotePairs.push(makeViolation("quote_pair", scene, sentenceIndexAt(scene.sentences, offset), message));
     });
   });
