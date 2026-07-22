@@ -423,7 +423,7 @@ Implements the "Script-Generation LLM Call Architecture" section: tier map, per-
 - `tiers.<name>` gains optional `models: { "<engineId>": "<modelId>" }`; resolution order is `tier.models[engineId] || stage.model || engine.model`, and an unverified model id fails closed with `llm_policy_model_unsupported`.
 - Stage tier map per the architecture table: skeleton stages `premium → flagship`, `segment_drafts`/`segment_repair`/`final_review` `standard → premium`, packaging stages `economy → standard`.
 
-- [ ] **Step 1: Write RED tests for the tier map and per-engine model pinning**
+- [x] **Step 1: Write RED tests for the tier map and per-engine model pinning** — 7 new tests added to `test/yadam/llm-policy.test.mjs` written against the target design before the `tier.models` resolution existed.
 
 ```js
 assert.equal(resolve("concept_options").tier, "premium");
@@ -440,15 +440,15 @@ await assert.rejects(() => resolveFor("codex-cli", { tierModel: "gpt-9.9-unverif
 node --test test/yadam/llm-policy.test.mjs
 ```
 
-- [ ] **Step 2: Implement the profile tier map, `flagship` tier, and tier-model resolution**
+- [x] **Step 2: Implement the profile tier map, `flagship` tier, and tier-model resolution** — `config/profiles/yadam.json` retiered per the architecture table; `llm-policy.mjs`'s `resolveStagePolicy`/`nextAttempt` resolve `tier.models[engineId] || stage.model || engine.model`, fail closed on an unverified model. `config/host.local.example.json`'s claude-cli gained `capabilities` (Opus-class/Sonnet-class models) — note this also makes claude-cli eligible for adaptive-mode auto-pick (previously only codex-cli had capabilities declared); only active when `YADAM_LLM_POLICY=adaptive` is explicitly set.
 
 Add `flagship: { reasoningEffort: "ultra" }` to tiers; retier stages per the architecture table; keep `maxAttempts: 2` (one climb). Extend `resolveLlmPolicy` with `tier.models[engineId]` resolution, validated against `capabilities.models`. `claude-cli` tier models go into `config/host.local.example.json` capabilities; leave `codex-cli` single-model until a second model is verified.
 
-- [ ] **Step 3: Verify the upgraded prompt pack against the contracts**
+- [x] **Step 3: Verify the upgraded prompt pack against the contracts** — `segment-draft.md` (29 lines) confirmed to match `profile.scriptQa` exactly: dialogue ratio 0.35, ending list `["지요","대요","을까요","군요","어요","습니다"]`, ending-repeat limit 3, long-sentence 25 chars. No adjustment needed.
 
 The craft/gate rules were applied to the prompt pack on 2026-07-22 (`concept.md`, `story-bible.md`, `episode-outline.md`, `segment-draft.md`, `segment-repair.md`). Verify each md: ≤ ~35 lines, no schema text duplication, no examples, gate thresholds in `segment-draft.md` match profile `scriptQa` values (dialogue ratio 0.35, ending repeat 3, long-sentence 25 chars). Adjust only on mismatch.
 
-- [ ] **Step 4: Verify and commit**
+- [x] **Step 4: Verify and commit** — committed at `02702c3` ("feat: tier script-generation llm calls"). 20 tests pass in `llm-policy.test.mjs` (including a live-config regression test pinning the checked-in profile to the architecture table), plus `llm-escalation.test.mjs`, `e2e-mock.test.mjs`, `orchestrator.test.mjs`. Note for the backlog: claude-cli's declared `reasoningEfforts`/tier-pinned `model` are policy-layer only — `llm-stage-runner.mjs`'s claude-cli execution branch does not yet pass a `--model` flag or consume `reasoningEffort`, so the resolved model has no effect until that CLI-invocation wiring is added.
 
 ```powershell
 node --test test/yadam/llm-policy.test.mjs test/yadam/llm-escalation.test.mjs

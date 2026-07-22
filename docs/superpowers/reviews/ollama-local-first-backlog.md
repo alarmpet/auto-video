@@ -4,6 +4,18 @@ Findings discovered during plan execution that are out of scope for the task in 
 
 ---
 
+## 2026-07-22 — Task 6: claude-cli's tier-pinned model and reasoningEffort are policy-layer only
+
+**Discovered while:** implementing Task 6's per-engine tier model resolution (`llm-policy.mjs`'s `resolveStagePolicy`).
+
+**Symptom:** `resolveStagePolicy` correctly resolves `claude-opus-4-8`/`claude-sonnet-5` per tier for `claude-cli` and validates `reasoningEffort` against declared capabilities — but `llm-stage-runner.mjs`'s `claude-cli` execution branch (~line 251) never reads `attemptSettings.model` or `attemptSettings.reasoningEffort`; it invokes `claude.exe` with a fixed arg list (`-p --output-format json --json-schema ...`) that has no `--model` flag and no effort/thinking-budget equivalent. Only the `codex-cli` branch (~line 496) actually consumes the resolved model/effort (`-c model_reasoning_effort="..."`).
+
+**Why this is out of scope here:** Task 6's stated scope is "Config- and prompt-only where possible; the single code change is per-engine tier model resolution in the policy loader" — the policy layer is correctly implemented and tested. Wiring the resolved model into the actual claude-cli (and antigravity-cli/grok-build-cli) invocation is separate work.
+
+**Impact:** none today — `llmPolicy.mode` stays `"baseline"` in the checked-in profile, so `resolveStagePolicy` is never called in production until `YADAM_LLM_POLICY=adaptive` is explicitly set. But even then, tiering only has real effect for `codex-cli`; other engines will silently ignore their resolved model/effort. Also note: adding `capabilities` to claude-cli in `config/host.local.example.json` makes it the first auto-picked engine when adaptive mode is on and `claude-cli` is installed (previously only `codex-cli` had capabilities declared and was auto-picked by fallback), since it is listed first in `fallbackOrder` — a real behavior change gated behind that same env var.
+
+---
+
 ## 2026-07-22 — RESOLVED: composition vocabulary mismatch blocked production image generation
 
 **Discovered while:** verifying Task 1 requirement 2 ("production digest mismatch cannot register pass or IMAGES_PASSED") in `scripts/lib/yadam/image-service.mjs`.
