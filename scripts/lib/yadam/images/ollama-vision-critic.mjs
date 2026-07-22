@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { validateSchema } from "../../pipeline/schema-registry.mjs";
 import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, validateOllamaModelLock } from "./model-lock.mjs";
+import { withOllamaGpuLease } from "../../providers/ollama-text.mjs";
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -127,9 +128,7 @@ export function createOllamaVisionCritic({
     }
     return findLockedTag(tags, locked);
   }
-  return Object.freeze({
-    async inspect({ imageBytes, referenceBytes = [], request, signal }) {
-      const locked = await getLockedModel();
+  async function inspectLocked(locked, { imageBytes, referenceBytes, request, signal }) {
       const lockedModel = locked.model;
       let tagBefore;
       try {
@@ -142,13 +141,14 @@ export function createOllamaVisionCritic({
         const errorCode = tagBefore.digest !== locked.digest ? "vision_model_digest_mismatch" : "vision_model_size_mismatch";
         return provenanceResult("provenance_mismatch", locked, errorCode);
       }
-      const referenceImageIndexes = referenceBytes.map((_, index) => index);
+      const refs = Array.isArray(referenceBytes) ? referenceBytes : [];
+      const referenceImageIndexes = refs.map((_, index) => index);
       const body = {
         model: lockedModel,
         stream: false,
         format,
         options: { temperature: 0, seed: request.render.seed },
-        messages: [{ role: "user", content: JSON.stringify({ task: "Evaluate only the declared yadam axes; return one JSON object", imageOrder: { referenceImageIndexes, candidateImageIndex: referenceBytes.length }, identity: request.identity, story: request.story, composition: request.composition, purpose: request.purpose, reservedTextRect: request.composition.reservedTextRect ?? null }), images: [...referenceBytes, imageBytes].map(value => value.toString("base64")) }]
+        messages: [{ role: "user", content: JSON.stringify({ task: "Evaluate only the declared yadam axes; return one JSON object", imageOrder: { referenceImageIndexes, candidateImageIndex: refs.length }, identity: request.identity, story: request.story, composition: request.composition, purpose: request.purpose, reservedTextRect: request.composition.reservedTextRect ?? null }), images: [...refs, imageBytes].map(value => value.toString("base64")) }]
       };
       let response;
       try {
@@ -193,6 +193,14 @@ export function createOllamaVisionCritic({
       try { await validateSchema(CRITIC_SCHEMA_PATH, value); }
       catch { return { ...provenanceResult("parse_error", locked, "vision_schema_invalid"), responseHash }; }
       return { status: "ok", model: lockedModel, modelDigest: locked.digest, responseHash, value };
+  }
+  return Object.freeze({
+    async inspect({ imageBytes, referenceBytes, request, signal }) {
+      const locked = await getLockedModel();
+      return withOllamaGpuLease(
+        { workspaceRoot, ownerJobId: "ollama-vision", ownerStage: "inspect", signal },
+        () => inspectLocked(locked, { imageBytes, referenceBytes, request, signal })
+      );
     },
     async unload({ signal } = {}) {
       const lockedModel = (await getLockedModel()).model;

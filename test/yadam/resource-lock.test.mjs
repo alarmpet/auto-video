@@ -5,6 +5,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:f
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { acquireResourceLock, releaseResourceLock, resourceLockPath } from "../../scripts/lib/pipeline/resource-lock.mjs";
+import { createOllamaVisionCritic } from "../../scripts/lib/yadam/images/ollama-vision-critic.mjs";
+import { createOllamaTextEngine } from "../../scripts/lib/providers/ollama-text.mjs";
+import { loadOllamaModelLock } from "../../scripts/lib/yadam/images/model-lock.mjs";
 
 function deferred() {
   let resolve;
@@ -973,4 +976,57 @@ test("repeated high-contention stale reclaim has exactly one winner", async () =
     assert.ok(attempts.filter(result => result.status === "rejected").every(result => result.reason.code === "resource_locked"));
     await releaseResourceLock(winners[0].value);
   }
+});
+
+test("the vision critic and the text engine serialize on one shared gpu lease", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpu-lock-ollama-shared-"));
+  await mkdir(join(dir, "config", "model-locks"), { recursive: true });
+  await writeFile(
+    join(dir, "config", "model-locks", "ollama-gemma4-12b.json"),
+    await readFile(join(process.cwd(), "config", "model-locks", "ollama-gemma4-12b.json"))
+  );
+  const lock = await loadOllamaModelLock(dir);
+  const tagResponse = () => Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+
+  const visionStarted = deferred();
+  const releaseVision = deferred();
+  const critic = createOllamaVisionCritic({
+    baseUrl: "http://127.0.0.1:11434",
+    lock,
+    workspaceRoot: dir,
+    fetchImpl: async url => {
+      if (String(url).endsWith("/api/tags")) return tagResponse();
+      visionStarted.resolve();
+      await releaseVision.promise;
+      return Response.json({ message: { content: JSON.stringify({ scores: { contextMatch: 8, focalCharacterMatch: 8, eraWardrobeMatch: 8, colorStyleMatch: 8 }, flags: { requiredFocalSubjectPresent: true, unexpectedFocalSubject: false, readableText: false, watermark: false, modernObject: false, severeAnatomyDefect: false, minorSafetyViolation: false, reservedTextRectClear: null, faceInTextRect: null, criticalObjectInTextRect: null, subjectPlacementMatch: null } }) } });
+    }
+  });
+
+  const engine = createOllamaTextEngine({
+    workspaceRoot: dir,
+    hostConfig: { llm: { ollamaTextEnabled: true }, ollama: { baseUrl: "http://127.0.0.1:11434" } },
+    fetchImpl: async url => {
+      if (String(url).endsWith("/api/tags")) return tagResponse();
+      return Response.json({ message: { content: JSON.stringify({ text: "x" }) } });
+    }
+  });
+  const repairSchema = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
+
+  const visionPending = critic.inspect({
+    imageBytes: Buffer.from("image"),
+    request: { render: { seed: 1701 }, identity: {}, story: {}, composition: {}, purpose: "scene" }
+  });
+  await visionStarted.promise;
+
+  await assert.rejects(
+    engine.generateJson({ jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: repairSchema }),
+    error => error.code === "resource_locked"
+  );
+
+  releaseVision.resolve();
+  const visionResult = await visionPending;
+  assert.equal(visionResult.status, "ok");
+
+  const textResult = await engine.generateJson({ jobId: "job-a", stageId: "segment_repair", targetId: "seg-001", system: "s", user: "u", schema: repairSchema });
+  assert.equal(textResult.value.text, "x");
 });

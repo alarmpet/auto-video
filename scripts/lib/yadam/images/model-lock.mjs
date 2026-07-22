@@ -43,6 +43,10 @@ export function normalizeOllamaLoopbackOrigin(value) {
   return url.origin;
 }
 
+export function isOllamaTextEnabled(hostConfig = {}) {
+  return hostConfig.llm?.ollamaTextEnabled === true;
+}
+
 export function decideDisabledOllamaTextRoute({ hostConfig, violation }) {
   if (hostConfig?.llm?.ollamaTextEnabled === true) return null;
   if (violation?.severity === "warning") {
