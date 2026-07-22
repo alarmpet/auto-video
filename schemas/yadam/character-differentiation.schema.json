@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://auto-video/schemas/yadam/character-differentiation.schema.json/v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "characterId": { "type": "string" },
+    "ageBand": { "type": "string" },
+    "build": { "type": "string" },
+    "faceShape": { "type": "string" },
+    "hairStyle": { "type": "string" },
+    "wardrobeColorFamily": { "type": "string" },
+    "silhouetteNote": { "type": "string" }
+  },
+  "required": [
+    "schemaVersion",
+    "characterId",
+    "ageBand",
+    "build",
+    "faceShape",
+    "hairStyle",
+    "wardrobeColorFamily",
+    "silhouetteNote"
+  ],
+  "additionalProperties": false
+}

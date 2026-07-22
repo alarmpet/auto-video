@@ -16,3 +16,4 @@ Please generate the story bible.
 7. Every principal character gets a distinct speech register and one internal contradiction (desire vs flaw). A minor character exists only if they change a scene's outcome.
 8. Causality over coincidence: each major event follows from a character's choice. The twist must recontextualize facts already planted — it may not introduce new information at the reveal.
 9. Names, titles, and objects must be plausible for the era, and the bible must state the era constraints the plot depends on.
+10. Principal characters must have visually distinct descriptions with contrasting age bands, body builds, face shapes, and clothing colors.
