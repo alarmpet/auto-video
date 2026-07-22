@@ -162,6 +162,7 @@ async function productionOptions(critic) {
   const lockSnapshot = await loadImageStackLock(workspaceRoot);
   return {
     critic,
+    provider: "mock",
     profile: productionProfile(),
     hostConfig: { comfyui: { baseUrl: "http://127.0.0.1:8188" }, ollama: { baseUrl: "http://127.0.0.1:11434" } },
     mockPng: await qaPng(1024, 576),

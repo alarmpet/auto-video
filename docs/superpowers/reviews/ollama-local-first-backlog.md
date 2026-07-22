@@ -4,7 +4,7 @@ Findings discovered during plan execution that are out of scope for the task in 
 
 ---
 
-## 2026-07-22 — Task 1 (remaining-work-plan): composition vocabulary mismatch blocks production image generation
+## 2026-07-22 — RESOLVED: composition vocabulary mismatch blocked production image generation
 
 **Discovered while:** verifying Task 1 requirement 2 ("production digest mismatch cannot register pass or IMAGES_PASSED") in `scripts/lib/yadam/image-service.mjs`.
 
@@ -23,6 +23,8 @@ Findings discovered during plan execution that are out of scope for the task in 
 **Impact:** blocks all production image generation right now (not just the two tests below), for any image provider. Should be picked up before any live production-image run is attempted.
 
 **Blocked verification:** `test/yadam/image-service.test.mjs` — `"production image generation routes a bound critic digest change to needs_review without pass evidence"` and `"production image generation persists the bound digest in schema-valid passing QA"`. Both tests are correctly written and exercise the right behavior (`bindEvaluationToModel` in `image-service.mjs` is already implemented and correct); they fail only because they route through `compileImageRequest` before reaching the critic-binding logic under test.
+
+**Resolution (2026-07-22):** widened `schemas/yadam/compiled-image-request.schema.json`'s `composition.shotSize`/`cameraAngle`/`focalPosition` enums to include the exact vocabulary already emitted by `scene-visual-binding.mjs`'s `BLOCK_SHOT_RHYTHM` table (additive only — no existing value removed), and added the missing `composition.compositionHint` nullable-string property. Chose widening the schema over a normalization layer because the same string is consumed two ways downstream — literally appended to the image-generation prompt text (`prompt-compiler.mjs` ~line 406-407, where the descriptive richness matters for output quality) and forwarded verbatim to the vision critic as JSON context for an LLM judge (`ollama-vision-critic.mjs` — no programmatic branching depends on the exact string, so a coarser classification would have added a translation layer for no consumer that needed it). `BLOCK_SHOT_RHYTHM` is a small frozen array (6 entries), so the enum is a closed, exhaustive set, not an open-ended vocabulary problem. Also added `provider: "mock"` to the `productionOptions()` test fixture in `test/yadam/image-service.test.mjs` so these tests exercise the deterministic mock provider instead of hitting a live Google Flow preflight. Verified: both named tests pass, plus the full Task 1 focused gate (`ollama-model-lock`, `resource-lock`, `image-service`, `image-config`, `preflight-suite` — 64 tests) shows no new failures; only the still-open prompt-author item below remains.
 
 ---
 
