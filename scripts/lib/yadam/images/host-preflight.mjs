@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
-import { loadImageStackLock, verifyLockedFile } from "./model-lock.mjs";
+import { loadImageStackLock, loadOllamaModelLock, verifyLockedFile, verifyOllamaModelInfo } from "./model-lock.mjs";
 import { loadWorkflowDescriptor, compileWorkflow } from "./workflow-template.mjs";
 
 function spawnChecked(executable, args, options, spawnImpl = spawn) {
@@ -43,7 +43,10 @@ function waitForSpawnOrError(child) {
 }
 
 export async function preflightImageHost({ workspaceRoot = process.cwd(), hostConfig, autoStart = false, signal, fetchImpl = fetch, spawnImpl = spawn }) {
-  const lock = await loadImageStackLock(workspaceRoot);
+  const [lock, ollamaLock] = await Promise.all([
+    loadImageStackLock(workspaceRoot),
+    loadOllamaModelLock(workspaceRoot)
+  ]);
   const comfyUrl = hostConfig.comfyui.baseUrl;
   const ollamaUrl = hostConfig.ollama.baseUrl;
   const failures = [];
@@ -211,31 +214,44 @@ export async function preflightImageHost({ workspaceRoot = process.cwd(), hostCo
     const tagsRes = await fetchImpl(`${ollamaUrl}/api/tags`, { signal });
     if (tagsRes.ok) {
       const tags = await tagsRes.json();
-      const modelTag = tags.models?.find(m => m.name === lock.ollamaVision.model || m.name?.startsWith(lock.ollamaVision.model + ":"));
+      const modelTag = tags.models?.find(m => m.name === ollamaLock.model);
       if (modelTag) {
         // model found, now check show details
         const showRes = await fetchImpl(`${ollamaUrl}/api/show`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: lock.ollamaVision.model }),
+          body: JSON.stringify({ model: ollamaLock.model }),
           signal
         });
         if (showRes.ok) {
           const show = await showRes.json();
           // check digest, size, capabilities, quantization
           const sizeBytes = modelTag.size || show.size || 0;
-          const digest = modelTag.digest || show.digest || "";
+          const digest = modelTag.digest || "";
           const quantization = show.details?.quantization_level || "";
           const capabilities = show.projector_info || show.model_info || {};
           const isVision = show.details?.families?.includes("clip") || show.details?.families?.includes("mllm") || JSON.stringify(capabilities).includes("vision") || JSON.stringify(show).includes("vision");
           
-          if (digest.includes(lock.ollamaVision.digest) && sizeBytes === lock.ollamaVision.sizeBytes && quantization === lock.ollamaVision.quantization && isVision) {
+          let lockedInfoMatches = true;
+          try {
+            verifyOllamaModelInfo(ollamaLock, {
+              name: modelTag.name,
+              digest,
+              size: sizeBytes,
+              details: show.details,
+              capabilities: show.capabilities
+            });
+          } catch (error) {
+            lockedInfoMatches = false;
+            failures.push({ code: error.code || "ollama_model_mismatch", evidence: error.message });
+          }
+          if (lockedInfoMatches && isVision) {
             ollamaOk = true;
             ollamaModelInfo = {
-              model: lock.ollamaVision.model,
-              digest: lock.ollamaVision.digest,
-              sizeBytes: lock.ollamaVision.sizeBytes,
-              quantization: lock.ollamaVision.quantization,
+              model: ollamaLock.model,
+              digest: ollamaLock.digest,
+              sizeBytes: ollamaLock.sizeBytes,
+              quantization: ollamaLock.quantization,
               vision: true
             };
           } else {
@@ -245,7 +261,7 @@ export async function preflightImageHost({ workspaceRoot = process.cwd(), hostCo
           failures.push({ code: "ollama_show_failed", evidence: `status ${showRes.status}` });
         }
       } else {
-        failures.push({ code: "ollama_model_missing", evidence: `${lock.ollamaVision.model} not found in tags` });
+        failures.push({ code: "ollama_model_missing", evidence: `${ollamaLock.model} not found in tags` });
       }
     } else {
       failures.push({ code: "ollama_tags_failed", evidence: `status ${tagsRes.status}` });
@@ -278,10 +294,10 @@ export async function preflightImageHost({ workspaceRoot = process.cwd(), hostCo
     workflows: { reference: referenceWorkflowStatus, conditioned: conditionedWorkflowStatus },
     font: { bold: fontBoldStatus, regular: fontRegularStatus },
     ollama: ollamaModelInfo || {
-      model: lock.ollamaVision.model,
-      digest: lock.ollamaVision.digest,
-      sizeBytes: lock.ollamaVision.sizeBytes,
-      quantization: lock.ollamaVision.quantization,
+      model: ollamaLock.model,
+      digest: ollamaLock.digest,
+      sizeBytes: ollamaLock.sizeBytes,
+      quantization: ollamaLock.quantization,
       vision: false
     },
     failures

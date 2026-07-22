@@ -12,6 +12,64 @@ function deepFreeze(value) {
   return value;
 }
 
+const OLLAMA_LOCK_PATH = "config/model-locks/ollama-gemma4-12b.json";
+const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+
+function ollamaModelError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+function sameCapabilities(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    [...actual].sort().every((capability, index) => capability === [...expected].sort()[index]);
+}
+
+export function validateOllamaModelLock(lock) {
+  if (
+    !lock || typeof lock !== "object" ||
+    lock.schemaVersion !== "1.0.0" ||
+    lock.model !== "gemma4:12b" ||
+    !DIGEST_PATTERN.test(lock.digest) ||
+    lock.sizeBytes !== 7556508396 ||
+    lock.quantization !== "Q4_K_M" ||
+    !sameCapabilities(lock.capabilities, ["completion", "vision", "audio", "tools", "thinking"])
+  ) {
+    throw ollamaModelError("invalid_ollama_model_lock", "invalid Ollama model lock");
+  }
+  return deepFreeze({ ...lock });
+}
+
+export async function loadOllamaModelLock(workspaceRoot) {
+  const path = resolve(workspaceRoot, OLLAMA_LOCK_PATH);
+  const lock = validateOllamaModelLock(JSON.parse(await readFile(path, "utf8")));
+  return deepFreeze({ ...lock, modelLockHash: hashCanonical(lock) });
+}
+
+export function verifyOllamaModelInfo(lock, showResponse) {
+  if (showResponse?.name !== lock.model) {
+    throw ollamaModelError("ollama_model_name_mismatch", "Ollama model name does not match the lock");
+  }
+  if (showResponse.digest !== lock.digest) {
+    throw ollamaModelError("ollama_model_digest_mismatch", "Ollama model digest does not match the lock");
+  }
+  if (showResponse.size !== lock.sizeBytes) {
+    throw ollamaModelError("ollama_model_size_mismatch", "Ollama model size does not match the lock");
+  }
+  if (showResponse.details?.quantization_level !== lock.quantization) {
+    throw ollamaModelError("ollama_model_quantization_mismatch", "Ollama model quantization does not match the lock");
+  }
+  if (!sameCapabilities(showResponse.capabilities, lock.capabilities)) {
+    throw ollamaModelError("ollama_model_capabilities_mismatch", "Ollama model capabilities do not match the lock");
+  }
+  return deepFreeze({
+    model: lock.model,
+    digest: lock.digest,
+    sizeBytes: lock.sizeBytes,
+    quantization: lock.quantization,
+    capabilities: [...lock.capabilities]
+  });
+}
+
 export async function loadImageStackLock(workspaceRoot) {
   const path = resolve(workspaceRoot, "config/model-locks/yadam-sdxl-ipadapter-v1.json");
   const lock = JSON.parse(await readFile(path, "utf8"));
