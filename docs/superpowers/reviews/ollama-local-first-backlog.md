@@ -4,6 +4,27 @@ Findings discovered during plan execution that are out of scope for the task in 
 
 ---
 
+## 2026-07-22 — Task 7: pre-existing visual-density-planner/style redesign swept into the Task 6 commit, causes 11 broad-suite failures
+
+**Discovered while:** Task 7 Step 4's broad-suite comparison (`npm run test:yadam:node`) — 13 of 340 tests fail; 1 is the already-logged stale prompt-author test, and 11 are new to this report.
+
+**Root cause:** `config/profiles/yadam.json` had substantial pre-existing, uncommitted changes *before* this session touched it: `styleId` renamed from `yadam-color-manhwa-v1` to `yadam-k-webtoon-v1` (with a new `legacyStyleId` field), and the visual slot cadence config rewritten from a uniform 20–40s body/260-slot model to a `narrative-density-v1` planner with absolute budgeting (`minSlots`/`maxSlots` 40–60, `intro.endSeconds` 60→90, `body` 20–40s→60–240s, a new `shortTailMergeBelow`, and `legacyIntro`/`legacyBody`/`legacyMinSlots`/`legacyMaxSlots` fallback fields). Task 6's own edit was isolated to the `llmPolicy` block (confirmed via `git diff a30e5fe 02702c3 -- config/profiles/yadam.json`), but committing via a whole-file `git add` swept this unrelated, apparently mid-migration content into commit `02702c3` alongside it.
+
+**Failing tests (all unrelated to LLM policy/tiering — visual density, style id, and rendering only):**
+- `foundation.test.mjs` — "profile loader isolates yadam and legacy-compatibility profiles" (expects the old `yadam-color-manhwa-v1` styleId)
+- `concat-service.test.mjs` — "compileFinalConcat concatenates videos and verifies final release QA" (expects `completed`, gets `running`)
+- `video-contract.test.mjs` — "M!=N join and render manifest finalization" (fixture missing `approvals/approval-2-r001.json`, likely stale for the new slot-count model)
+- `render-manifest`/`visual-density-planner`-adjacent tests: "partitioning: intro and body slots...", "M!=N mapping and primary scene selection", "CTA hold and short-tail hold merges", "ten-minute cadence has 28 continuous slots" (stale for the new 40–60 slot model), "gap and body slot over forty seconds fail"
+- `image-service`-adjacent: "production rejects provisional references", "focal character limit violation throws"
+- `prompt-compiler`-adjacent: "style clause clash throws"
+- `state-machine.test.mjs` — "transitionJob handles locks, attempts, and success evidence conflicts"
+
+**Why this is out of scope here:** none of these touch `llmPolicy`, `llm-policy.mjs`, `llm-stage-runner.mjs`, or anything else in Tasks 1–7's file lists. They are pre-existing, in-progress work on a visual-cadence/style redesign that predates this session and was never finished or reconciled with its own tests.
+
+**Impact:** these 11 tests were already failing before Task 6; committing `config/profiles/yadam.json` whole did not introduce new failures, but it did mean this unrelated, half-migrated config is now on `main` without its own dedicated review. Recommend a separate task to finish reconciling `narrative-density-v1`/`yadam-k-webtoon-v1` with its tests (or revert to the legacy fields) — do not attempt to fix these tests by guessing at the intended final cadence/style values.
+
+---
+
 ## 2026-07-22 — Task 6: claude-cli's tier-pinned model and reasoningEffort are policy-layer only
 
 **Discovered while:** implementing Task 6's per-engine tier model resolution (`llm-policy.mjs`'s `resolveStagePolicy`).

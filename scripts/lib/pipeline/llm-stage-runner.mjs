@@ -18,6 +18,7 @@ import { classifyLlmFailure, nextAttempt, resolveAttemptSettings, resolveStagePo
 import { recordLlmAttempt } from "./llm-metrics.mjs";
 import {
   buildSubscriptionCliEnv,
+  describeOllamaTextEngine,
   discoverLlmEngines,
   extractFirstJsonObject,
   pickEngine,
@@ -544,6 +545,7 @@ export async function getLlmEngineStatus(workspaceRoot = process.cwd()) {
   const preference = resolveLlmEnginePreference(hostConfig, process.env);
   const discovery = await discoverLlmEngines(hostConfig);
   const picked = pickEngine(discovery, preference);
+  const ollamaText = await describeOllamaTextEngine(hostConfig, workspaceRoot);
   return {
     preference,
     selected: picked.engineId,
@@ -551,7 +553,8 @@ export async function getLlmEngineStatus(workspaceRoot = process.cwd()) {
       ...engine,
       configuredModel: hostConfig.llm?.engines?.[id]?.model ?? null,
       capabilities: hostConfig.llm?.engines?.[id]?.capabilities ?? null
-    }]))
+    }])),
+    ollamaText
   };
 }
 
