@@ -133,10 +133,10 @@
 
 **Steps:**
 
-- [ ] **Step 1 (RED):** 6인 캐릭터 픽스처 테스트: 모든 쌍의 `wardrobeColorFamily` 상이함·동일 성별 쌍의 `faceShape` 상이함·seed 고정 시 결정성·seed 변경 시 배정 변화 단언. LLM 키워드 누락 시 축 텍스트 폴백 단언.
-- [ ] **Step 2 (GREEN):** 할당기 모듈, 스키마, 작성기 구현 및 `identity-prompts-batch.json` 내 `differentiation` 블록 기록 연동.
-- [ ] **Step 3:** `prompts/yadam/story-bible.md` craft 규칙 섹션에 "주요 인물의 description은 나이대·체격·인상이 서로 뚜렷이 다르게 묘사한다" 지침 1줄 추가.
-- [ ] **Step 4:** focused 테스트 실행 후 커밋: `feat: deterministic character differentiation axes`.
+- [x] **Step 1 (RED):** 6인 캐릭터 픽스처 테스트: 모든 쌍의 `wardrobeColorFamily` 상이함·동일 성별 쌍의 `faceShape` 상이함·seed 고정 시 결정성·seed 변경 시 배정 변화 단언. LLM 키워드 누락 시 축 텍스트 폴백 단언.
+- [x] **Step 2 (GREEN):** 할당기 모듈, 스키마, 작성기 구현 및 `identity-prompts-batch.json` 내 `differentiation` 블록 기록 연동.
+- [x] **Step 3:** `prompts/yadam/story-bible.md` craft 규칙 섹션에 "주요 인물의 description은 나이대·체격·인상이 서로 뚜렷이 다르게 묘사한다" 지침 1줄 추가.
+- [x] **Step 4:** focused 테스트 실행 후 커밋: `feat: deterministic character differentiation axes`.
 
 ---
 
