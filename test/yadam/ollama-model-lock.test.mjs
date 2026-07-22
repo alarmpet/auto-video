@@ -16,6 +16,10 @@ import { preflightImageHost } from "../../scripts/lib/yadam/images/host-prefligh
 import { runPreflightSuite } from "../../scripts/lib/pipeline/preflight-suite.mjs";
 import { acquireResourceLock, releaseResourceLock } from "../../scripts/lib/pipeline/resource-lock.mjs";
 import { hashCanonical } from "../../scripts/lib/pipeline/canonical-json.mjs";
+import {
+  createOllamaPromptAuthor,
+  isOllamaTextEnabled
+} from "../../scripts/lib/yadam/images/ollama-prompt-author.mjs";
 
 const workspaceRoot = process.cwd();
 const DIGEST = "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c";
@@ -120,6 +124,41 @@ test("the disabled Ollama text switch sends warnings to approval and critical se
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("the clean prompt-author consumer is inert, lock-bound, and default-off", async () => {
+  const source = await readFile(join(workspaceRoot, "scripts", "lib", "yadam", "images", "ollama-prompt-author.mjs"), "utf8");
+  for (const forbidden of ["fetch", "/api/chat", "/api/generate", "IDENTITY_AUTHOR_FORMAT", "SLOT_AUTHOR_FORMAT", "authorIdentityFields", "authorSlotVisualFields"]) {
+    assert.equal(source.includes(forbidden), false, `Task 2 consumer must not contain ${forbidden}`);
+  }
+  assert.equal(isOllamaTextEnabled(), false);
+
+  let requests = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => { requests += 1; throw new Error("must not request"); };
+  try {
+    const consumer = await createOllamaPromptAuthor({
+      workspaceRoot,
+      baseUrl: "http://127.0.0.1:11434",
+      hostConfig: {}
+    });
+    assert.equal(consumer.enabled, false);
+    assert.equal(consumer.model, "gemma4:12b");
+    assert.deepEqual(consumer.routeDisabled({ severity: "warning", failureClass: "style" }), { route: "approval", reason: "ollama_text_disabled" });
+    assert.deepEqual(consumer.routeDisabled({ severity: "critical", failureClass: "semantic" }), { route: "codex", reason: "ollama_text_disabled" });
+    assert.equal(requests, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  await assert.rejects(
+    createOllamaPromptAuthor({ workspaceRoot, baseUrl: "http://127.0.0.1:11434", model: "other:model" }),
+    error => error.code === "prompt_author_model_not_locked"
+  );
+  await assert.rejects(
+    createOllamaPromptAuthor({ workspaceRoot, baseUrl: "http://192.168.1.10:11434" }),
+    error => error.code === "ollama_non_loopback"
+  );
 });
 
 test("every Ollama entry point rejects non-bare-loopback origins before any request", async () => {
@@ -244,6 +283,79 @@ test("re-lock inspection requires a stable tag digest before and after show", as
       }
     }),
     error => error.code === "ollama_model_missing"
+  );
+});
+
+test("re-lock metadata tags and show requests fail closed at their deadlines", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  const immediateTimer = callback => {
+    queueMicrotask(callback);
+    return 1;
+  };
+  const never = () => new Promise(() => {});
+  const captureBeforeImmediate = promise => Promise.race([
+    promise.then(
+      () => ({ status: "fulfilled" }),
+      error => ({ status: "rejected", code: error.code })
+    ),
+    new Promise(resolve => setImmediate(() => resolve({ status: "hung" })))
+  ]);
+  assert.deepEqual(
+    await captureBeforeImmediate(inspectOllamaModel({
+      model: lock.model,
+      fetchImpl: never,
+      requestTimeoutMs: 25,
+      setTimeoutImpl: immediateTimer,
+      clearTimeoutImpl: () => {}
+    })),
+    { status: "rejected", code: "ollama_tags_timeout" }
+  );
+
+  let calls = 0;
+  let timers = 0;
+  assert.deepEqual(
+    await captureBeforeImmediate(inspectOllamaModel({
+      model: lock.model,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+        return never();
+      },
+      requestTimeoutMs: 25,
+      setTimeoutImpl: callback => {
+        timers += 1;
+        if (timers === 2) queueMicrotask(callback);
+        return timers;
+      },
+      clearTimeoutImpl: () => {}
+    })),
+    { status: "rejected", code: "ollama_show_timeout" }
+  );
+});
+
+test("re-lock metadata tags and show responses enforce a byte limit", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  await assert.rejects(
+    inspectOllamaModel({
+      model: lock.model,
+      responseByteLimit: 64,
+      fetchImpl: async () => Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes, padding: "x".repeat(128) }] })
+    }),
+    error => error.code === "ollama_tags_oversized"
+  );
+
+  let calls = 0;
+  await assert.rejects(
+    inspectOllamaModel({
+      model: lock.model,
+      responseByteLimit: 256,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return Response.json({ models: [{ name: lock.model, digest: lock.digest, size: lock.sizeBytes }] });
+        return Response.json({ digest: lock.digest, details: { quantization_level: lock.quantization }, capabilities: lock.capabilities, padding: "x".repeat(512) });
+      }
+    }),
+    error => error.code === "ollama_show_oversized"
   );
 });
 

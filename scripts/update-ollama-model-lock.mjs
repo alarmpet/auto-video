@@ -7,6 +7,8 @@ import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyOllamaModelIn
 
 const LOCK_PATH = "config/model-locks/ollama-gemma4-12b.json";
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+const DEFAULT_METADATA_TIMEOUT_MS = 15000;
+const DEFAULT_METADATA_BYTE_LIMIT = 1024 * 1024;
 
 function reLockError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -26,26 +28,126 @@ function findTag(tags, model) {
   return tag;
 }
 
-async function readTags({ base, model, fetchImpl }) {
-  const response = await fetchImpl(`${base}/api/tags`);
-  if (!response.ok) throw reLockError("ollama_tags_failed", `Ollama tags request failed: ${response.status}`);
-  return findTag(await response.json(), model);
+function requestDeadline({ code, timeoutMs, signal, setTimeoutImpl, clearTimeoutImpl }) {
+  const controller = new AbortController();
+  let timeoutId;
+  let rejectDeadline;
+  const promise = new Promise((_, reject) => { rejectDeadline = reject; });
+  const abort = error => {
+    rejectDeadline(error);
+    controller.abort(error);
+  };
+  const onAbort = () => abort(signal.reason || reLockError("cancelled", "Ollama metadata request cancelled"));
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  timeoutId = setTimeoutImpl(
+    () => abort(reLockError(`${code}_timeout`, `Ollama ${code.slice("ollama_".length)} request timed out`)),
+    timeoutMs
+  );
+  return {
+    signal: controller.signal,
+    promise,
+    cleanup() {
+      clearTimeoutImpl(timeoutId);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  };
 }
 
-export async function inspectOllamaModel({ model, acceptedNewDigest, baseUrl = "http://127.0.0.1:11434", fetchImpl = fetch }) {
+async function boundedMetadataJson(response, { code, byteLimit }) {
+  const declaredHeader = response.headers?.get?.("content-length");
+  const declared = declaredHeader === null || declaredHeader === undefined ? null : Number(declaredHeader);
+  if (Number.isFinite(declared) && declared > byteLimit) {
+    throw reLockError(`${code}_oversized`, `Ollama ${code.slice("ollama_".length)} response exceeds ${byteLimit} bytes`);
+  }
+  if (!response.body?.getReader) {
+    throw reLockError(`${code}_body_missing`, `Ollama ${code.slice("ollama_".length)} response body is missing`);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > byteLimit) {
+      await reader.cancel().catch(() => {});
+      throw reLockError(`${code}_oversized`, `Ollama ${code.slice("ollama_".length)} response exceeds ${byteLimit} bytes`);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
+  } catch {
+    throw reLockError(`${code}_invalid_json`, `Ollama ${code.slice("ollama_".length)} response is not valid JSON`);
+  }
+}
+
+async function requestMetadataJson({
+  url,
+  options,
+  code,
+  fetchImpl,
+  signal,
+  requestTimeoutMs,
+  responseByteLimit,
+  setTimeoutImpl,
+  clearTimeoutImpl
+}) {
+  const deadline = requestDeadline({ code, timeoutMs: requestTimeoutMs, signal, setTimeoutImpl, clearTimeoutImpl });
+  const operation = (async () => {
+    const response = await fetchImpl(url, { ...options, signal: deadline.signal });
+    if (!response.ok) {
+      throw reLockError(`${code}_failed`, `Ollama ${code.slice("ollama_".length)} request failed: ${response.status}`);
+    }
+    return boundedMetadataJson(response, { code, byteLimit: responseByteLimit });
+  })();
+  try {
+    return await Promise.race([operation, deadline.promise]);
+  } finally {
+    deadline.cleanup();
+  }
+}
+
+async function readTags(options) {
+  const tags = await requestMetadataJson({ ...options, url: `${options.base}/api/tags`, code: "ollama_tags" });
+  return findTag(tags, options.model);
+}
+
+export async function inspectOllamaModel({
+  model,
+  acceptedNewDigest,
+  baseUrl = "http://127.0.0.1:11434",
+  fetchImpl = fetch,
+  signal,
+  requestTimeoutMs = DEFAULT_METADATA_TIMEOUT_MS,
+  responseByteLimit = DEFAULT_METADATA_BYTE_LIMIT,
+  setTimeoutImpl = setTimeout,
+  clearTimeoutImpl = clearTimeout
+}) {
   if (acceptedNewDigest !== undefined) {
     assertDigest(acceptedNewDigest, "ollama_relock_confirmation_mismatch");
   }
+  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) {
+    throw reLockError("ollama_metadata_timeout_invalid", "Ollama metadata timeout must be a positive integer");
+  }
+  if (!Number.isSafeInteger(responseByteLimit) || responseByteLimit <= 0) {
+    throw reLockError("ollama_metadata_limit_invalid", "Ollama metadata byte limit must be a positive integer");
+  }
   const base = normalizeOllamaLoopbackOrigin(baseUrl);
-  const tagBefore = await readTags({ base, model, fetchImpl });
-  const showResponse = await fetchImpl(`${base}/api/show`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model })
+  const requestOptions = { base, model, fetchImpl, signal, requestTimeoutMs, responseByteLimit, setTimeoutImpl, clearTimeoutImpl };
+  const tagBefore = await readTags(requestOptions);
+  const show = await requestMetadataJson({
+    ...requestOptions,
+    url: `${base}/api/show`,
+    code: "ollama_show",
+    options: {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model })
+    }
   });
-  if (!showResponse.ok) throw reLockError("ollama_show_failed", `Ollama show request failed: ${showResponse.status}`);
-  const show = await showResponse.json();
-  const tagAfter = await readTags({ base, model, fetchImpl });
+  const tagAfter = await readTags(requestOptions);
   if (tagAfter.digest !== tagBefore.digest) {
     throw reLockError("ollama_model_tag_changed", "Ollama model tag digest changed during inspection");
   }

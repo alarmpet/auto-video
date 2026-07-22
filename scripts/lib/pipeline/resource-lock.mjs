@@ -33,6 +33,122 @@ async function createLease({ lockPath, resource, ownerJobId, ownerStage }) {
   return Object.freeze(lease);
 }
 
+async function readLeaseRecord(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch {
+    return { leaseId: "unknown", acquiredAtMs: 0, pid: 0 };
+  }
+}
+
+async function writeExclusiveRecord(path, record) {
+  const handle = await open(path, "wx");
+  try {
+    await handle.writeFile(`${JSON.stringify(record)}\n`, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+function reclaimableRecord(record, staleAfterMs) {
+  return Date.now() - (record?.acquiredAtMs || 0) > staleAfterMs || pidState(record?.pid) === "dead";
+}
+
+async function restoreMovedReclaimMarker(reclaimPath, record) {
+  try {
+    await writeExclusiveRecord(reclaimPath, record);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+}
+
+async function acquireReclaimMarker({ reclaimPath, resource, ownerJobId, ownerStage, observedLeaseId, staleAfterMs }) {
+  const marker = Object.freeze({
+    schemaVersion: "1.0.0",
+    reclaimId: randomUUID(),
+    observedLeaseId,
+    ownerJobId,
+    ownerStage,
+    pid: process.pid,
+    acquiredAtMs: Date.now()
+  });
+  try {
+    await writeExclusiveRecord(reclaimPath, marker);
+    return marker;
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+
+  const observedMarker = await readLeaseRecord(reclaimPath);
+  if (!reclaimableRecord(observedMarker, staleAfterMs)) {
+    throw Object.assign(new Error("resource reclaim already in progress"), {
+      code: "resource_locked",
+      reclaim: observedMarker
+    });
+  }
+
+  const retiredPath = `${reclaimPath}.stale-${observedMarker.reclaimId || "unknown"}-${randomUUID()}.json`;
+  let retired = false;
+  try {
+    await rename(reclaimPath, retiredPath);
+    retired = true;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  if (!retired) {
+    try {
+      await writeExclusiveRecord(reclaimPath, marker);
+      return marker;
+    } catch (error) {
+      if (error.code === "EEXIST") {
+        throw Object.assign(new Error("resource reclaim acquired by another contender"), {
+          code: "resource_locked",
+          reclaim: await readLeaseRecord(reclaimPath)
+        });
+      }
+      throw error;
+    }
+  }
+  const retiredMarker = await readLeaseRecord(retiredPath);
+  if (retiredMarker.reclaimId !== observedMarker.reclaimId) {
+    await restoreMovedReclaimMarker(reclaimPath, retiredMarker);
+    throw Object.assign(new Error("resource reclaim ownership changed during takeover"), {
+      code: "resource_locked",
+      reclaim: retiredMarker
+    });
+  }
+  try {
+    await writeExclusiveRecord(reclaimPath, marker);
+    return marker;
+  } catch (error) {
+    if (error.code === "EEXIST") {
+      throw Object.assign(new Error("resource reclaim acquired by another contender"), {
+        code: "resource_locked",
+        reclaim: await readLeaseRecord(reclaimPath)
+      });
+    }
+    throw error;
+  }
+}
+
+async function assertReclaimOwnership(reclaimPath, marker) {
+  const current = await readLeaseRecord(reclaimPath);
+  if (current.reclaimId !== marker.reclaimId || current.pid !== marker.pid) {
+    throw Object.assign(new Error("resource reclaim ownership mismatch"), {
+      code: "resource_locked",
+      reclaim: current
+    });
+  }
+}
+
+async function releaseReclaimMarker(reclaimPath, marker) {
+  const current = await readLeaseRecord(reclaimPath);
+  if (current.reclaimId === marker.reclaimId && current.pid === marker.pid) {
+    await rm(reclaimPath, { force: true });
+  }
+}
+
 export async function acquireResourceLock({ workspaceRoot = process.cwd(), lockPath, resource, ownerJobId, ownerStage, signal, staleAfterMs = 3600000 }) {
   if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
   validateLockPath({ workspaceRoot, lockPath, resource });
@@ -41,42 +157,27 @@ export async function acquireResourceLock({ workspaceRoot = process.cwd(), lockP
     return await createLease({ lockPath, resource, ownerJobId, ownerStage });
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    let observed;
-    try {
-      observed = JSON.parse(await readFile(lockPath, "utf8"));
-    } catch {
-      // If lock file is corrupted/empty, treat it as reclaimable
-      observed = { leaseId: "unknown", acquiredAtMs: 0, pid: 0 };
-    }
+    const observed = await readLeaseRecord(lockPath);
     const reclaimPath = `${lockPath}.reclaim`;
-    let reclaimHandle;
+    const reclaimMarker = await acquireReclaimMarker({
+      reclaimPath,
+      resource,
+      ownerJobId,
+      ownerStage,
+      observedLeaseId: observed.leaseId,
+      staleAfterMs: Math.max(staleAfterMs, 30000)
+    });
     try {
-      reclaimHandle = await open(reclaimPath, "wx");
-      await reclaimHandle.writeFile(`${JSON.stringify({ schemaVersion: "1.0.0", pid: process.pid, leaseId: randomUUID(), observedLeaseId: observed.leaseId })}\n`, "utf8");
-      await reclaimHandle.sync();
-    } catch (reclaimError) {
-      if (reclaimError.code === "EEXIST") {
-        throw Object.assign(new Error("resource reclaim already in progress"), { code: "resource_locked", current: observed });
-      }
-      throw reclaimError;
-    } finally {
-      await reclaimHandle?.close();
-    }
-    try {
-      let current;
-      try {
-        current = JSON.parse(await readFile(lockPath, "utf8"));
-      } catch {
-        current = { leaseId: "unknown", acquiredAtMs: 0, pid: 0 };
-      }
-      const reclaimable = current.leaseId === observed.leaseId && (Date.now() - (current.acquiredAtMs || 0) > staleAfterMs || pidState(current.pid) === "dead");
+      await assertReclaimOwnership(reclaimPath, reclaimMarker);
+      const current = await readLeaseRecord(lockPath);
+      const reclaimable = current.leaseId === observed.leaseId && reclaimableRecord(current, staleAfterMs);
       if (!reclaimable) {
         throw Object.assign(new Error(`resource owned by ${current.ownerJobId}:${current.ownerStage}`), { code: "resource_locked", current });
       }
       const evidencePath = join(dirname(lockPath), `${resource}.stale-${current.leaseId || "unknown"}-${randomUUID()}.json`);
       await rename(lockPath, evidencePath);
     } finally {
-      await rm(reclaimPath, { force: true });
+      await releaseReclaimMarker(reclaimPath, reclaimMarker);
     }
     if (signal?.aborted) throw Object.assign(new Error("resource wait cancelled"), { code: "cancelled" });
     try {
