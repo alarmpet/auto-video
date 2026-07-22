@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { loadHostConfig, loadProfile } from "./profile-registry.mjs";
 import { preflightCodex } from "../providers/codex-cli.mjs";
+import { normalizeOllamaLoopbackOrigin } from "../yadam/images/model-lock.mjs";
 
 export async function runPreflightSuite({ workspaceRoot = process.cwd(), profileId = "yadam" }) {
   const hostConfig = await loadHostConfig(workspaceRoot);
@@ -67,7 +68,8 @@ export async function runPreflightSuite({ workspaceRoot = process.cwd(), profile
     if (!hostConfig.ollama?.baseUrl) {
       throw new Error("Ollama baseUrl is missing in host config");
     }
-    const res = await fetch(hostConfig.ollama.baseUrl, { signal: AbortSignal.timeout(2000) });
+    const ollamaUrl = normalizeOllamaLoopbackOrigin(hostConfig.ollama.baseUrl);
+    const res = await fetch(ollamaUrl, { signal: AbortSignal.timeout(2000) });
     results.push({ name: "ollama", ok: res.ok || res.status < 500 });
     if (res.status >= 500) overallOk = false;
   } catch (err) {

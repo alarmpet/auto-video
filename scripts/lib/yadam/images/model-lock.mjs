@@ -119,7 +119,10 @@ export async function loadImageStackLock(workspaceRoot) {
     quantization: ollamaLock.quantization,
     capabilities: ollamaLock.capabilities.filter(capability => capability === "vision")
   };
-  return deepFreeze({ ...lock, ollamaVision, modelLockHash: hashCanonical(lock) });
+  const standaloneOllamaLock = { ...ollamaLock };
+  delete standaloneOllamaLock.modelLockHash;
+  const modelLockHash = hashCanonical({ imageStackLock: lock, ollamaModelLock: standaloneOllamaLock });
+  return deepFreeze({ ...lock, ollamaVision, modelLockHash });
 }
 
 export async function sha256File(filePath) {

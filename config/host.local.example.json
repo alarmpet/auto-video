@@ -34,6 +34,6 @@
     "startupTimeoutMs": 180000,
     "promptTimeoutMs": 900000
   },
-  "ollama": { "baseUrl": "http://127.0.0.1:11434", "visionModel": "gemma4:12b", "requestTimeoutMs": 180000 },
+  "ollama": { "baseUrl": "http://127.0.0.1:11434", "requestTimeoutMs": 180000 },
   "gpuLockPath": "C:/Users/petbl/auto-video/exports/.locks/gpu.lock"
 }

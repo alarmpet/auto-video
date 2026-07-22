@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeCanonicalJson } from "./lib/pipeline/atomic-store.mjs";
 import { hashCanonical } from "./lib/pipeline/canonical-json.mjs";
+import { withResourceLock } from "./lib/pipeline/resource-lock.mjs";
 import { loadOllamaModelLock, normalizeOllamaLoopbackOrigin, verifyOllamaModelInfo } from "./lib/yadam/images/model-lock.mjs";
 
 const LOCK_PATH = "config/model-locks/ollama-gemma4-12b.json";
@@ -17,13 +18,26 @@ function assertDigest(value, code) {
   }
 }
 
-export async function inspectOllamaModel({ model, baseUrl = "http://127.0.0.1:11434", fetchImpl = fetch }) {
+function findTag(tags, model) {
+  const tag = tags?.models?.find(entry => entry?.name === model);
+  if (!tag || typeof tag.digest !== "string" || !DIGEST_PATTERN.test(tag.digest)) {
+    throw reLockError("ollama_model_missing", `Ollama model tag is missing or invalid: ${model}`);
+  }
+  return tag;
+}
+
+async function readTags({ base, model, fetchImpl }) {
+  const response = await fetchImpl(`${base}/api/tags`);
+  if (!response.ok) throw reLockError("ollama_tags_failed", `Ollama tags request failed: ${response.status}`);
+  return findTag(await response.json(), model);
+}
+
+export async function inspectOllamaModel({ model, acceptedNewDigest, baseUrl = "http://127.0.0.1:11434", fetchImpl = fetch }) {
+  if (acceptedNewDigest !== undefined) {
+    assertDigest(acceptedNewDigest, "ollama_relock_confirmation_mismatch");
+  }
   const base = normalizeOllamaLoopbackOrigin(baseUrl);
-  const tagsResponse = await fetchImpl(`${base}/api/tags`);
-  if (!tagsResponse.ok) throw reLockError("ollama_tags_failed", `Ollama tags request failed: ${tagsResponse.status}`);
-  const tags = await tagsResponse.json();
-  const tag = tags.models?.find(entry => entry?.name === model);
-  if (!tag) throw reLockError("ollama_model_missing", `Ollama model is not installed: ${model}`);
+  const tagBefore = await readTags({ base, model, fetchImpl });
   const showResponse = await fetchImpl(`${base}/api/show`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -31,10 +45,17 @@ export async function inspectOllamaModel({ model, baseUrl = "http://127.0.0.1:11
   });
   if (!showResponse.ok) throw reLockError("ollama_show_failed", `Ollama show request failed: ${showResponse.status}`);
   const show = await showResponse.json();
-  if (show.digest && show.digest !== tag.digest) {
+  const tagAfter = await readTags({ base, model, fetchImpl });
+  if (tagAfter.digest !== tagBefore.digest) {
+    throw reLockError("ollama_model_tag_changed", "Ollama model tag digest changed during inspection");
+  }
+  if (acceptedNewDigest !== undefined && tagAfter.digest !== acceptedNewDigest) {
+    throw reLockError("ollama_relock_confirmation_mismatch", "Observed digest does not match the explicitly accepted new digest");
+  }
+  if (show.digest && show.digest !== tagAfter.digest) {
     throw reLockError("ollama_model_digest_mismatch", "Ollama tags and show digests disagree");
   }
-  return { ...show, name: tag.name, digest: tag.digest, size: tag.size };
+  return { ...show, name: tagAfter.name, digest: tagAfter.digest, size: tagAfter.size };
 }
 
 export async function updateOllamaLock({
@@ -45,22 +66,33 @@ export async function updateOllamaLock({
   observedInfo,
   write = true
 }) {
-  const currentLock = await loadOllamaModelLock(workspaceRoot);
   assertDigest(expectedCurrentDigest, "ollama_relock_current_digest_mismatch");
   assertDigest(acceptedNewDigest, "ollama_relock_confirmation_mismatch");
   assertDigest(observedDigest, "ollama_relock_confirmation_mismatch");
-  if (expectedCurrentDigest !== currentLock.digest) {
-    throw reLockError("ollama_relock_current_digest_mismatch", "Current lock digest was not explicitly confirmed");
-  }
   if (acceptedNewDigest !== observedDigest) {
     throw reLockError("ollama_relock_confirmation_mismatch", "Observed digest does not match the explicitly accepted new digest");
   }
-  const nextLock = { ...currentLock, digest: observedDigest };
-  delete nextLock.modelLockHash;
-  if (observedInfo) verifyOllamaModelInfo(nextLock, observedInfo);
-  if (!observedInfo) return { oldHash: currentLock.modelLockHash, newHash: hashCanonical(nextLock), lock: nextLock, written: false };
-  if (write) await writeCanonicalJson(resolve(workspaceRoot, LOCK_PATH), nextLock);
-  return { oldHash: currentLock.modelLockHash, newHash: hashCanonical(nextLock), lock: nextLock, written: write };
+  const lockPath = resolve(workspaceRoot, "exports", ".locks", "ollama-model-lock.lock");
+  return withResourceLock({
+    workspaceRoot,
+    lockPath,
+    resource: "ollama-model-lock",
+    ownerJobId: "ollama-model-lock",
+    ownerStage: "relock",
+    staleAfterMs: 300000
+  }, async () => {
+    const currentLock = await loadOllamaModelLock(workspaceRoot);
+    if (expectedCurrentDigest !== currentLock.digest) {
+      throw reLockError("ollama_relock_current_digest_mismatch", "Current lock digest changed before the locked compare-and-swap");
+    }
+    const nextLock = { ...currentLock, digest: observedDigest };
+    delete nextLock.modelLockHash;
+    if (observedInfo) verifyOllamaModelInfo(nextLock, observedInfo);
+    const result = { oldHash: currentLock.modelLockHash, newHash: hashCanonical(nextLock), lock: nextLock, written: false };
+    if (!observedInfo || !write) return result;
+    await writeCanonicalJson(resolve(workspaceRoot, LOCK_PATH), nextLock);
+    return { ...result, written: true };
+  });
 }
 
 function parseArgs(argv) {
@@ -81,7 +113,15 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const currentLock = await loadOllamaModelLock(process.cwd());
   if (args.model !== currentLock.model) throw reLockError("ollama_model_name_mismatch", "The requested model does not match the locked model");
-  const observedInfo = await inspectOllamaModel({ model: currentLock.model, baseUrl: process.env.OLLAMA_HOST || "http://127.0.0.1:11434" });
+  if (!args.inspect) {
+    assertDigest(args.expected_current, "ollama_relock_current_digest_mismatch");
+    assertDigest(args.accept_new, "ollama_relock_confirmation_mismatch");
+  }
+  const observedInfo = await inspectOllamaModel({
+    model: currentLock.model,
+    acceptedNewDigest: args.inspect ? undefined : args.accept_new,
+    baseUrl: process.env.OLLAMA_HOST || "http://127.0.0.1:11434"
+  });
   const proposedLock = { ...currentLock, digest: observedInfo.digest };
   delete proposedLock.modelLockHash;
   const verified = verifyOllamaModelInfo(proposedLock, observedInfo);

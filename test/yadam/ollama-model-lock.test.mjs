@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   decideDisabledOllamaTextRoute,
+  loadImageStackLock,
   loadOllamaModelLock,
   normalizeOllamaLoopbackOrigin,
   verifyOllamaModelInfo
@@ -12,9 +13,24 @@ import {
 import { inspectOllamaModel, updateOllamaLock } from "../../scripts/update-ollama-model-lock.mjs";
 import { createOllamaVisionCritic } from "../../scripts/lib/yadam/images/ollama-vision-critic.mjs";
 import { preflightImageHost } from "../../scripts/lib/yadam/images/host-preflight.mjs";
+import { runPreflightSuite } from "../../scripts/lib/pipeline/preflight-suite.mjs";
+import { acquireResourceLock, releaseResourceLock } from "../../scripts/lib/pipeline/resource-lock.mjs";
+import { hashCanonical } from "../../scripts/lib/pipeline/canonical-json.mjs";
 
 const workspaceRoot = process.cwd();
 const DIGEST = "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c";
+
+async function seedLockWorkspace(prefix = "ollama-lock-") {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  await mkdir(join(root, "config", "model-locks"), { recursive: true });
+  for (const filename of ["ollama-gemma4-12b.json", "yadam-sdxl-ipadapter-v1.json"]) {
+    await writeFile(
+      join(root, "config", "model-locks", filename),
+      await readFile(join(workspaceRoot, "config", "model-locks", filename))
+    );
+  }
+  return root;
+}
 
 test("text and vision consumers read the same locked model", async () => {
   const lock = await loadOllamaModelLock(workspaceRoot);
@@ -110,41 +126,171 @@ test("every Ollama entry point rejects non-bare-loopback origins before any requ
   const lock = await loadOllamaModelLock(workspaceRoot);
   let calls = 0;
   const fetchImpl = async () => { calls += 1; throw new Error("must not request"); };
-  const unsafeOrigin = "http://127.0.0.1:11434/proxy";
+  const unsafeOrigins = [
+    "http://192.168.1.10:11434",
+    "http://user:pass@127.0.0.1:11434",
+    "http://127.0.0.1:11434/proxy",
+    "http://127.0.0.1:11434?proxy=1",
+    "http://127.0.0.1:11434#proxy"
+  ];
 
   assert.equal(normalizeOllamaLoopbackOrigin("http://127.0.0.1:11434"), "http://127.0.0.1:11434");
   assert.equal(normalizeOllamaLoopbackOrigin("http://localhost:11434"), "http://localhost:11434");
   assert.equal(normalizeOllamaLoopbackOrigin("http://[::1]:11434"), "http://[::1]:11434");
-  for (const value of [
-    "http://192.168.1.10:11434",
-    "https://127.0.0.1:11434",
-    "http://user:pass@127.0.0.1:11434",
-    unsafeOrigin,
-    "http://127.0.0.1:11434?proxy=1",
-    "http://127.0.0.1:11434#proxy"
-  ]) {
+  for (const value of [...unsafeOrigins, "https://127.0.0.1:11434"]) {
     assert.throws(
       () => normalizeOllamaLoopbackOrigin(value),
       error => error.code === "ollama_non_loopback"
     );
   }
-  assert.throws(
-    () => createOllamaVisionCritic({ baseUrl: unsafeOrigin, lock, fetchImpl }),
-    error => error.code === "ollama_non_loopback"
-  );
-  await assert.rejects(
-    inspectOllamaModel({ model: lock.model, baseUrl: unsafeOrigin, fetchImpl }),
-    error => error.code === "ollama_non_loopback"
-  );
-  await assert.rejects(
-    preflightImageHost({
-      workspaceRoot,
-      hostConfig: { comfyui: { baseUrl: "http://127.0.0.1:8188" }, ollama: { baseUrl: unsafeOrigin } },
-      fetchImpl
-    }),
-    error => error.code === "ollama_non_loopback"
-  );
+  for (const unsafeOrigin of unsafeOrigins) {
+    assert.throws(
+      () => createOllamaVisionCritic({ baseUrl: unsafeOrigin, lock, fetchImpl }),
+      error => error.code === "ollama_non_loopback"
+    );
+    await assert.rejects(
+      inspectOllamaModel({ model: lock.model, baseUrl: unsafeOrigin, fetchImpl }),
+      error => error.code === "ollama_non_loopback"
+    );
+    await assert.rejects(
+      preflightImageHost({
+        workspaceRoot,
+        hostConfig: { comfyui: { baseUrl: "http://127.0.0.1:8188" }, ollama: { baseUrl: unsafeOrigin } },
+        fetchImpl
+      }),
+      error => error.code === "ollama_non_loopback"
+    );
+  }
   assert.equal(calls, 0);
+});
+
+test("pipeline preflight rejects unsafe Ollama origins without requesting them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ollama-suite-origin-"));
+  await mkdir(join(root, "config", "profiles"), { recursive: true });
+  await writeFile(join(root, "config", "profiles", "yadam.json"), JSON.stringify({ schemaVersion: "1.0.0", profileId: "yadam" }));
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async url => {
+    requests.push(String(url));
+    return new Response("", { status: 200 });
+  };
+  try {
+    for (const unsafeOrigin of [
+      "http://192.168.1.10:11434",
+      "http://user:pass@127.0.0.1:11434",
+      "http://127.0.0.1:11434/proxy",
+      "http://127.0.0.1:11434?proxy=1",
+      "http://127.0.0.1:11434#proxy"
+    ]) {
+      await writeFile(join(root, "config", "host.local.json"), JSON.stringify({
+        schemaVersion: "1.0.0",
+        image: { provider: "mock", comfyuiEnabled: false, ollamaVisionEnabled: true },
+        delivery: { mode: "ffmpeg-legacy" },
+        codex: { executable: "missing-codex.exe" },
+        ffmpeg: { executable: "missing-ffmpeg.exe", ffprobeExecutable: "missing-ffprobe.exe" },
+        supertonic: { baseUrl: "http://127.0.0.1:3093" },
+        comfyui: { baseUrl: "http://127.0.0.1:8188" },
+        ollama: { baseUrl: unsafeOrigin }
+      }));
+      const before = requests.length;
+      const result = await runPreflightSuite({ workspaceRoot: root });
+      assert.equal(result.results.find(entry => entry.name === "ollama").ok, false);
+      assert.ok(requests.slice(before).includes("http://127.0.0.1:3093"));
+      assert.equal(requests.slice(before).includes(unsafeOrigin), false);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("re-lock inspection requires a stable tag digest before and after show", async () => {
+  const lock = await loadOllamaModelLock(workspaceRoot);
+  const newDigest = "f".repeat(64);
+  let tagReads = 0;
+  const stableFetch = async url => {
+    if (url.endsWith("/api/tags")) {
+      tagReads += 1;
+      return Response.json({ models: [{ name: lock.model, digest: newDigest, size: lock.sizeBytes }] });
+    }
+    return Response.json({ digest: newDigest, details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
+  };
+  const observed = await inspectOllamaModel({ model: lock.model, acceptedNewDigest: newDigest, fetchImpl: stableFetch });
+  assert.equal(observed.digest, newDigest);
+  assert.equal(tagReads, 2);
+
+  let changingReads = 0;
+  await assert.rejects(
+    inspectOllamaModel({
+      model: lock.model,
+      acceptedNewDigest: newDigest,
+      fetchImpl: async url => {
+        if (url.endsWith("/api/show")) return Response.json({ details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
+        changingReads += 1;
+        return Response.json({ models: [{ name: lock.model, digest: changingReads === 1 ? newDigest : "e".repeat(64), size: lock.sizeBytes }] });
+      }
+    }),
+    error => error.code === "ollama_model_tag_changed"
+  );
+
+  let missingReads = 0;
+  await assert.rejects(
+    inspectOllamaModel({
+      model: lock.model,
+      acceptedNewDigest: newDigest,
+      fetchImpl: async url => {
+        if (url.endsWith("/api/show")) return Response.json({ details: { quantization_level: lock.quantization }, capabilities: lock.capabilities });
+        missingReads += 1;
+        return Response.json({ models: missingReads === 1 ? [{ name: lock.model, digest: newDigest, size: lock.sizeBytes }] : [] });
+      }
+    }),
+    error => error.code === "ollama_model_missing"
+  );
+});
+
+test("re-lock writer lock rejects concurrent writers and stale CAS", async () => {
+  const root = await seedLockWorkspace("ollama-cas-");
+  const lock = await loadOllamaModelLock(root);
+  const lockPath = join(root, "exports", ".locks", "ollama-model-lock.lock");
+  const lease = await acquireResourceLock({
+    workspaceRoot: root,
+    lockPath,
+    resource: "ollama-model-lock",
+    ownerJobId: "test-writer",
+    ownerStage: "relock"
+  });
+  try {
+    await assert.rejects(
+      updateOllamaLock({ workspaceRoot: root, expectedCurrentDigest: lock.digest, acceptedNewDigest: "f".repeat(64), observedDigest: "f".repeat(64) }),
+      error => error.code === "resource_locked"
+    );
+  } finally {
+    await releaseResourceLock(lease);
+  }
+
+  const changed = JSON.parse(await readFile(join(root, "config", "model-locks", "ollama-gemma4-12b.json"), "utf8"));
+  changed.digest = "e".repeat(64);
+  await writeFile(join(root, "config", "model-locks", "ollama-gemma4-12b.json"), JSON.stringify(changed));
+  await assert.rejects(
+    updateOllamaLock({ workspaceRoot: root, expectedCurrentDigest: lock.digest, acceptedNewDigest: "f".repeat(64), observedDigest: "f".repeat(64) }),
+    error => error.code === "ollama_relock_current_digest_mismatch"
+  );
+  assert.equal((await loadOllamaModelLock(root)).digest, "e".repeat(64));
+});
+
+test("image modelLockHash includes the canonical standalone Ollama lock", async () => {
+  const root = await seedLockWorkspace("ollama-hash-");
+  const imagePath = join(root, "config", "model-locks", "yadam-sdxl-ipadapter-v1.json");
+  const ollamaPath = join(root, "config", "model-locks", "ollama-gemma4-12b.json");
+  const imageLock = JSON.parse(await readFile(imagePath, "utf8"));
+  const ollamaLock = JSON.parse(await readFile(ollamaPath, "utf8"));
+  const before = await loadImageStackLock(root);
+  assert.equal(before.modelLockHash, hashCanonical({ imageStackLock: imageLock, ollamaModelLock: ollamaLock }));
+
+  ollamaLock.digest = "f".repeat(64);
+  await writeFile(ollamaPath, JSON.stringify(ollamaLock));
+  const after = await loadImageStackLock(root);
+  assert.equal(after.modelLockHash, hashCanonical({ imageStackLock: imageLock, ollamaModelLock: ollamaLock }));
+  assert.notEqual(after.modelLockHash, before.modelLockHash);
 });
 
 test("host preflight reports one specific model mismatch", async () => {
