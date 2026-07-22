@@ -39,3 +39,5 @@ Findings discovered during plan execution that are out of scope for the task in 
 **Why this is out of scope here:** neither the test's target file nor its milestone contract belongs to Task 1. Deciding whether to update the test's contract (to validate real behavior instead of inertness) or hold the implementation behind a flag requires the owner's input on where this work actually stands relative to Task 2/3 of the routing plan.
 
 **Impact:** one focused-gate test fails; does not affect the three items Task 1 closes.
+
+**Update (2026-07-22, Task 2):** `ollama-prompt-author.mjs` is now further integrated — it shares the new `withOllamaGpuLease` GPU lease from `scripts/lib/providers/ollama-text.mjs` alongside the vision critic and the new text engine (see commit `611c4aa`). The stale test's contract is now even further behind actual behavior. Recommend updating or removing the inertness test to reflect that this module is intentionally real, shared infrastructure, not a placeholder.
