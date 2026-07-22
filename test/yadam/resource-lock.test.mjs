@@ -291,6 +291,158 @@ test("65, 97, and 128 character resources never split from an existing legacy na
   }
 });
 
+test("hashed resources hold one compatible literal sentinel for the complete lease", async () => {
+  for (const length of [65, 97, 128]) {
+    const resource = `r${"b".repeat(length - 1)}`;
+    const dir = await mkdtemp(join(tmpdir(), `resource-sentinel-${length}-`));
+    const hashedPath = resourceLockPath(dir, resource);
+    const literalPath = join(dir, "exports", ".locks", `${resource}.lock`);
+
+    const lease = await acquireResourceLock({
+      workspaceRoot: dir,
+      lockPath: hashedPath,
+      resource,
+      ownerJobId: `new-${length}`,
+      ownerStage: "hashed-owner"
+    });
+    const literal = JSON.parse(await readFile(literalPath, "utf8"));
+    assert.equal(literal.resource, resource);
+    assert.equal(literal.ownerJobId, `new-${length}`);
+    assert.equal(literal.namespaceSentinelFor, hashedPath);
+    assert.equal(JSON.parse(await readFile(hashedPath, "utf8")).leaseId, lease.leaseId);
+
+    await assert.rejects(
+      writeFile(literalPath, "old publisher\n", { flag: "wx" }),
+      error => error.code === "EEXIST"
+    );
+    await assert.rejects(
+      acquireResourceLock({
+        workspaceRoot: dir,
+        lockPath: hashedPath,
+        resource,
+        ownerJobId: `second-${length}`,
+        ownerStage: "hashed-contender"
+      }),
+      error => error.code === "resource_locked"
+    );
+
+    await releaseResourceLock(lease);
+    await assert.rejects(readFile(hashedPath, "utf8"), error => error.code === "ENOENT");
+    await assert.rejects(readFile(literalPath, "utf8"), error => error.code === "ENOENT");
+  }
+});
+
+test("an old literal publisher racing after the new observation is the only owner", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "resource-rolling-race-"));
+  const resource = `r${"c".repeat(96)}`;
+  const hashedPath = resourceLockPath(dir, resource);
+  const literalPath = join(dir, "exports", ".locks", `${resource}.lock`);
+  const observed = deferred();
+  const continuePublication = deferred();
+  const oldLease = {
+    schemaVersion: "1.0.0",
+    leaseId: "old-publisher",
+    resource,
+    ownerJobId: "old-job",
+    ownerStage: "old-version",
+    pid: process.pid,
+    acquiredAtMs: Date.now(),
+    lockPath: literalPath
+  };
+
+  const acquisition = acquireResourceLock({
+    workspaceRoot: dir,
+    lockPath: hashedPath,
+    resource,
+    ownerJobId: "new-job",
+    ownerStage: "new-version",
+    hooks: {
+      async afterLegacyNamespaceObserved(details) {
+        assert.equal(details.exists, false);
+        observed.resolve();
+        await continuePublication.promise;
+      }
+    }
+  });
+  const first = await Promise.race([
+    observed.promise.then(() => "observed"),
+    acquisition.then(() => "new-acquired", () => "new-rejected")
+  ]);
+  assert.equal(first, "observed");
+  await writeFile(literalPath, `${JSON.stringify(oldLease)}\n`, { flag: "wx" });
+  continuePublication.resolve();
+
+  await assert.rejects(acquisition, error => error.code === "resource_locked");
+  assert.equal(JSON.parse(await readFile(literalPath, "utf8")).leaseId, "old-publisher");
+  await assert.rejects(readFile(hashedPath, "utf8"), error => error.code === "ENOENT");
+});
+
+test("hashed acquisition rollback removes its sentinel and crashed sentinels fail closed", async () => {
+  const resource = `r${"d".repeat(96)}`;
+  const rollbackDir = await mkdtemp(join(tmpdir(), "resource-sentinel-rollback-"));
+  const hashedPath = resourceLockPath(rollbackDir, resource);
+  const literalPath = join(rollbackDir, "exports", ".locks", `${resource}.lock`);
+  await mkdir(join(rollbackDir, "exports", ".locks"), { recursive: true });
+  await writeFile(hashedPath, `${JSON.stringify({
+    schemaVersion: "1.0.0",
+    leaseId: "existing-hashed",
+    resource,
+    ownerJobId: "existing-job",
+    ownerStage: "existing-stage",
+    pid: process.pid,
+    acquiredAtMs: Date.now(),
+    lockPath: hashedPath
+  })}\n`);
+
+  let sentinelCreated = false;
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: rollbackDir,
+      lockPath: hashedPath,
+      resource,
+      ownerJobId: "rolling-job",
+      ownerStage: "rolling-stage",
+      hooks: {
+        afterLegacySentinelCreated() { sentinelCreated = true; }
+      }
+    }),
+    error => error.code === "resource_locked"
+  );
+  assert.equal(sentinelCreated, true);
+  await assert.rejects(readFile(literalPath, "utf8"), error => error.code === "ENOENT");
+  assert.equal(JSON.parse(await readFile(hashedPath, "utf8")).leaseId, "existing-hashed");
+
+  const crashDir = await mkdtemp(join(tmpdir(), "resource-sentinel-crash-"));
+  const crashedHashedPath = resourceLockPath(crashDir, resource);
+  const crashedLiteralPath = join(crashDir, "exports", ".locks", `${resource}.lock`);
+  await mkdir(join(crashDir, "exports", ".locks"), { recursive: true });
+  const crashedSentinel = {
+    schemaVersion: "1.0.0",
+    leaseId: "crashed-sentinel",
+    resource,
+    ownerJobId: "crashed-job",
+    ownerStage: "rolling-stage",
+    pid: 2147483647,
+    acquiredAtMs: 0,
+    lockPath: crashedLiteralPath,
+    namespaceSentinelFor: crashedHashedPath
+  };
+  await writeFile(crashedLiteralPath, `${JSON.stringify(crashedSentinel)}\n`);
+  await assert.rejects(
+    acquireResourceLock({
+      workspaceRoot: crashDir,
+      lockPath: crashedHashedPath,
+      resource,
+      ownerJobId: "recovery-job",
+      ownerStage: "rolling-recovery",
+      staleAfterMs: 1
+    }),
+    error => error.code === "resource_lock_migration_required"
+  );
+  assert.equal(JSON.parse(await readFile(crashedLiteralPath, "utf8")).leaseId, "crashed-sentinel");
+  await assert.rejects(readFile(crashedHashedPath, "utf8"), error => error.code === "ENOENT");
+});
+
 test("64-character and shorter resources preserve their literal lock path compatibility", async () => {
   const dir = await mkdtemp(join(tmpdir(), "resource-short-compat-"));
   const resource = "s".repeat(64);

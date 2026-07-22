@@ -211,6 +211,12 @@ export async function updateOllamaLock({
     if (!observedInfo) {
       throw reLockError("ollama_relock_confirmation_mismatch", "Stable Ollama inspection evidence is required before constructing a re-lock");
     }
+    if (
+      observedInfo.name !== currentLock.model ||
+      (observedInfo.model !== undefined && observedInfo.model !== observedInfo.name)
+    ) {
+      throw reLockError("ollama_model_name_mismatch", "Observed Ollama model identity does not match the locked model");
+    }
     const digestEvidence = [
       acceptedNewDigest,
       observedDigest,

@@ -74,8 +74,19 @@ async function removeCandidateBestEffort(path, candidateCleanupImpl) {
   }
 }
 
-async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, candidateCleanupImpl, publishedCleanupImpl }) {
+async function createLease({
+  lockPath,
+  resource,
+  ownerJobId,
+  ownerStage,
+  hooks,
+  candidateCleanupImpl,
+  publishedCleanupImpl,
+  publicationHookName = "afterLeaseCreated",
+  leaseExtras
+}) {
   const lease = Object.freeze({
+    ...leaseExtras,
     schemaVersion: "1.0.0",
     leaseId: randomUUID(),
     resource,
@@ -99,7 +110,7 @@ async function createLease({ lockPath, resource, ownerJobId, ownerStage, hooks, 
   await removeCandidateBestEffort(candidatePath, candidateCleanupImpl);
   if (publicationError) throw publicationError;
   try {
-    await callHook(hooks, "afterLeaseCreated", { lease });
+    await callHook(hooks, publicationHookName, { lease });
   } catch (error) {
     try {
       // The canonical entry is still our immutable publication. Unlink it
@@ -147,19 +158,7 @@ function reclaimableLease(record, staleAfterMs) {
   return oldEnough && pidState(record?.pid) === "dead";
 }
 
-async function assertNoLegacyResourceNamespace({ workspaceRoot, lockPath, resource, staleAfterMs }) {
-  const legacyPath = legacyResourceLockPath(workspaceRoot, resource);
-  if (resolve(lockPath) === legacyPath) return;
-  let legacy;
-  try {
-    legacy = JSON.parse(await readFile(legacyPath, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return;
-    throw resourceLocked("legacy resource lock is indeterminate", {
-      current: { leaseId: "unknown", acquiredAtMs: 0, pid: 0 },
-      legacyPath
-    });
-  }
+function throwLegacyResourceConflict({ legacy, legacyPath, staleAfterMs }) {
   if (reclaimableLease(legacy, staleAfterMs)) {
     throw Object.assign(new Error("stale legacy resource lock requires explicit migration"), {
       code: "resource_lock_migration_required",
@@ -171,6 +170,68 @@ async function assertNoLegacyResourceNamespace({ workspaceRoot, lockPath, resour
     current: legacy,
     legacyPath
   });
+}
+
+async function readLegacyResourceNamespace(legacyPath) {
+  try {
+    return JSON.parse(await readFile(legacyPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw resourceLocked("legacy resource lock is indeterminate", {
+      current: { leaseId: "unknown", acquiredAtMs: 0, pid: 0 },
+      legacyPath
+    });
+  }
+}
+
+async function acquireLegacyResourceSentinel({
+  workspaceRoot,
+  lockPath,
+  resource,
+  ownerJobId,
+  ownerStage,
+  staleAfterMs,
+  hooks,
+  candidateCleanupImpl,
+  publishedCleanupImpl
+}) {
+  const legacyPath = legacyResourceLockPath(workspaceRoot, resource);
+  if (resolve(lockPath) === legacyPath) return null;
+  const observed = await readLegacyResourceNamespace(legacyPath);
+  await callHook(hooks, "afterLegacyNamespaceObserved", {
+    exists: observed !== null,
+    current: observed,
+    legacyPath,
+    lockPath
+  });
+  if (observed !== null) {
+    throwLegacyResourceConflict({ legacy: observed, legacyPath, staleAfterMs });
+  }
+
+  try {
+    return await createLease({
+      lockPath: legacyPath,
+      resource,
+      ownerJobId,
+      ownerStage,
+      hooks,
+      candidateCleanupImpl,
+      publishedCleanupImpl,
+      publicationHookName: "afterLegacySentinelCreated",
+      leaseExtras: { namespaceSentinelFor: lockPath }
+    });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+
+  const raced = await readLegacyResourceNamespace(legacyPath);
+  if (raced === null) {
+    throw resourceLocked("legacy resource lock changed during sentinel publication", {
+      current: { leaseId: "unknown", acquiredAtMs: 0, pid: 0 },
+      legacyPath
+    });
+  }
+  throwLegacyResourceConflict({ legacy: raced, legacyPath, staleAfterMs });
 }
 
 function markerKey(value) {
@@ -414,7 +475,7 @@ link fails with EEXIST and B reads A as live; it cannot move A. If A unlinks
 its slot after moving M, B may publish afterward, but A has no later operation
 on that pathname and therefore cannot delete B's replacement.
 */
-export async function acquireResourceLock({
+async function acquireCanonicalResourceLock({
   workspaceRoot = process.cwd(),
   lockPath,
   resource,
@@ -432,7 +493,6 @@ export async function acquireResourceLock({
   throwIfAborted(signal);
   validateLockPath({ workspaceRoot, lockPath, resource });
   await mkdir(dirname(lockPath), { recursive: true });
-  await assertNoLegacyResourceNamespace({ workspaceRoot, lockPath, resource, staleAfterMs });
   await cleanupRetiredDebris({
     lockPath,
     resource,
@@ -486,7 +546,7 @@ export async function acquireResourceLock({
   }
 }
 
-export async function releaseResourceLock(lease) {
+async function releaseSingleResourceLock(lease) {
   const current = JSON.parse(await readFile(lease.lockPath, "utf8"));
   if (current.leaseId !== lease.leaseId || current.pid !== process.pid) {
     throw Object.assign(new Error("resource lease ownership mismatch"), { code: "resource_lease_mismatch" });
@@ -494,6 +554,53 @@ export async function releaseResourceLock(lease) {
   // A live main lease cannot be reclaimed. Once this unlink returns, a new
   // lease may be published, but no pending operation targets the pathname.
   await rm(lease.lockPath);
+}
+
+export async function acquireResourceLock(options) {
+  const workspaceRoot = options.workspaceRoot ?? process.cwd();
+  const { lockPath, resource, ownerJobId, ownerStage } = options;
+  const staleAfterMs = options.staleAfterMs ?? 3600000;
+  const candidateCleanupImpl = options.candidateCleanupImpl ?? rm;
+  const publishedCleanupImpl = options.publishedCleanupImpl ?? rm;
+  throwIfAborted(options.signal);
+  validateLockPath({ workspaceRoot, lockPath, resource });
+  await mkdir(dirname(lockPath), { recursive: true });
+
+  const legacySentinel = await acquireLegacyResourceSentinel({
+    workspaceRoot,
+    lockPath,
+    resource,
+    ownerJobId,
+    ownerStage,
+    staleAfterMs,
+    hooks: options.hooks,
+    candidateCleanupImpl,
+    publishedCleanupImpl
+  });
+  try {
+    const lease = await acquireCanonicalResourceLock({
+      ...options,
+      workspaceRoot,
+      staleAfterMs,
+      candidateCleanupImpl,
+      publishedCleanupImpl
+    });
+    return legacySentinel ? Object.freeze({ ...lease, legacySentinel }) : lease;
+  } catch (error) {
+    if (legacySentinel) {
+      try {
+        await releaseSingleResourceLock(legacySentinel);
+      } catch (rollbackError) {
+        error.legacySentinelRollbackError = rollbackError;
+      }
+    }
+    throw error;
+  }
+}
+
+export async function releaseResourceLock(lease) {
+  await releaseSingleResourceLock(lease);
+  if (lease.legacySentinel) await releaseSingleResourceLock(lease.legacySentinel);
 }
 
 export async function withResourceLock(options, fn) {

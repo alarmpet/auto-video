@@ -207,6 +207,32 @@ test("direct re-lock callers cannot forge any member of the accepted digest evid
   }
 });
 
+test("direct re-lock rejects an exposed observed model that differs from the locked name", async () => {
+  const root = await seedLockWorkspace("ollama-relock-direct-model-");
+  const current = await loadOllamaModelLock(root);
+  const accepted = "f".repeat(64);
+  await assert.rejects(
+    updateOllamaLock({
+      workspaceRoot: root,
+      expectedCurrentDigest: current.digest,
+      acceptedNewDigest: accepted,
+      observedDigest: accepted,
+      observedInfo: {
+        name: current.model,
+        model: "other:model",
+        digest: accepted,
+        tagDigestBefore: accepted,
+        tagDigestAfter: accepted,
+        size: current.sizeBytes + 1,
+        details: { quantization_level: current.quantization },
+        capabilities: current.capabilities
+      }
+    }),
+    error => error.code === "ollama_model_name_mismatch"
+  );
+  assert.equal((await loadOllamaModelLock(root)).digest, current.digest);
+});
+
 test("Ollama consumers reject a caller-supplied model that differs from the validated lock", async () => {
   const lock = await loadOllamaModelLock(workspaceRoot);
   assert.throws(
