@@ -378,7 +378,7 @@ Review only scope/identity preservation, target improvement, original-on-reject,
 - `writeLlmCheckpoint(jobDir, checkpoint)` writes and fsyncs before parent-visible success.
 - `loadValidatedCheckpoint(...)` revalidates route, digest, prompt hash, schema hash, runner version, schema, and quality.
 
-- [ ] **Step 1: Write and confirm the interrupted-parent RED test**
+- [x] **Step 1: Write and confirm the interrupted-parent RED test** — `test/yadam/llm-checkpoint.test.mjs` (15 tests) written before `llm-checkpoint.mjs` existed.
 
 ```js
 await writeFixtureCheckpoint(jobDir, VALID_RESULT);
@@ -392,11 +392,11 @@ assert.deepEqual(resumed.payload, VALID_RESULT.payload);
 node --test test/yadam/llm-checkpoint.test.mjs
 ```
 
-- [ ] **Step 2: Implement atomic write and fail-closed reuse**
+- [x] **Step 2: Implement atomic write and fail-closed reuse** — implemented and wired into `ollama-text.mjs`'s `generateJson` (checkpoint check before the GPU lease, write after success) and `bounded-repair.mjs` (passes `jobDir`/`route` through; `recordLlmAttempt` made idempotent on a resumed identity). Did not modify `llm-cache.mjs` or the Codex path in `llm-stage-runner.mjs` — that mechanism already independently satisfies the same acceptance bar for Codex stages (verified unchanged via `codex-runner.test.mjs`), and touching a working, already-tested path for uncertain benefit was judged out of scope.
 
 Stale prompt/schema/digest, schema failure, and quality failure are cache misses. Evidence is retained diagnostically and never promoted without current validation.
 
-- [ ] **Step 3: Verify and commit**
+- [x] **Step 3: Verify and commit** — committed at `a30e5fe` ("feat: resume validated llm checkpoints"). 55 tests pass across `llm-checkpoint`, `llm-cache`, `codex-runner`, `ollama-text`, `bounded-repair`, `local-style-repair`, `e2e-mock`. Along the way, fixed a latent pre-existing bug in `ollama-text.mjs`'s `compiledValidator` (ajv throws on a second compile of a freshly-parsed schema object sharing a `$id` — only triggered once a repeatedly-loaded schema file with `$id` was used, i.e. `local-style-repair.schema.json`).
 
 ```powershell
 node --test test/yadam/llm-checkpoint.test.mjs test/yadam/llm-cache.test.mjs test/yadam/codex-runner.test.mjs
