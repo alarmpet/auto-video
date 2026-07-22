@@ -108,10 +108,10 @@
 
 **Steps:**
 
-- [ ] **Step 1 (RED):** 로마자 변환기 골든 테스트(판술→Pansul, 석주→Seokju, 막덕→Makdeok, 옥분→Okbun 등 15개 이상); nameGloss 치환이 한글 삭제보다 먼저 실행되어 `"석주가 판술을 노려본다"` → `"Seokju glares at Pansul"`과 같이 문맥 주어가 보존됨을 단언; 자막/TTS 경로(`script-scenes.json` sourceText)에는 영문명이 유입되지 않음을 단언.
-- [ ] **Step 2 (GREEN):** 변환기 모듈 구현, `name-bank` 267개 항목 `roman` 필드 일괄 부여, story-bible 서비스에서 `englishName` 자동 산출 및 프롬프트 컴파일러 치환 연동.
-- [ ] **Step 3:** `yadam-lock-identity-differentiation.mjs:210`의 하드코딩 handle 맵을 `englishName` 기반 참조로 교체(기존 맵은 폴백으로 강등).
-- [ ] **Step 4:** focused + `e2e-mock` 회귀 테스트 실행 후 커밋: `feat: english name registry for visual sheets`.
+- [x] **Step 1 (RED):** 로마자 변환기 골든 테스트(판술→Pansul, 석주→Seokju, 막덕→Makdeok, 옥분→Okbun 등 15개 이상); nameGloss 치환이 한글 삭제보다 먼저 실행되어 `"석주가 판술을 노려본다"` → `"Seokju glares at Pansul"`과 같이 문맥 주어가 보존됨을 단언; 자막/TTS 경로(`script-scenes.json` sourceText)에는 영문명이 유입되지 않음을 단언.
+- [x] **Step 2 (GREEN):** 변환기 모듈 구현, `name-bank` 267개 항목 `roman` 필드 일괄 부여, story-bible 서비스에서 `englishName` 자동 산출 및 프롬프트 컴파일러 치환 연동.
+- [x] **Step 3:** `yadam-lock-identity-differentiation.mjs:210`의 하드코딩 handle 맵을 `englishName` 기반 참조로 교체(기존 맵은 폴백으로 강등).
+- [x] **Step 4:** focused + `e2e-mock` 회귀 테스트 실행 후 커밋: `feat: english name registry for visual sheets`.
 
 ---
 
