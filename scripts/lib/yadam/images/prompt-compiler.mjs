@@ -50,7 +50,7 @@ export const KO_VISUAL_GLOSS = Object.freeze([
  * Sanitize for Flow: remove dialogue quotes; map Korean visual nouns to English;
  * strip residual Hangul (prevents on-image text burn-in).
  */
-export function sanitizeVisualPromptText(raw, { maxLen = 160, nameGloss = [] } = {}) {
+export function sanitizeVisualPromptText(raw, { maxLen = 160, nameGloss = [], jobVisualGloss } = {}) {
   let s = String(raw || "").trim();
   if (!s) return "";
   // Remove CJK quote dialogue blocks
@@ -64,8 +64,9 @@ export function sanitizeVisualPromptText(raw, { maxLen = 160, nameGloss = [] } =
     }
   }
 
-  // Gloss map (long keys first — array already ordered)
-  for (const [ko, en] of KO_VISUAL_GLOSS) {
+  // Job-specific visual gloss map
+  const glossMap = Array.isArray(jobVisualGloss) ? jobVisualGloss : KO_VISUAL_GLOSS;
+  for (const [ko, en] of glossMap) {
     if (s.includes(ko)) s = s.split(ko).join(en);
   }
   // Drop remaining Hangul runs (narration/names) — Flow paints them as captions
