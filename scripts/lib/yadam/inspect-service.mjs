@@ -108,12 +108,12 @@ export async function inspectJob(jobDir, { target = "summary", full = false } = 
       const qaReportObj = await safeReadJson(qaReportPath);
 
       const scenes = (scriptScenesObj?.scenes || []).map(sc => {
-        const text = sc.sourceText || sc.ttsNormalizedText || "";
+        const text = sc.sourceText || sc.ttsNormalizedText || sc.text || sc.narration || sc.dialogue || "";
         const isDialogue = /[「『"']/.test(text);
         return {
-          sceneId: sc.sceneId,
+          sceneId: sc.sceneId || `scene-${sc.ordinal || sc.order || "1"}`,
           segmentId: sc.segmentId || null,
-          ordinal: sc.ordinal || null,
+          ordinal: sc.ordinal || sc.order || null,
           sourceText: text,
           ttsNormalizedText: sc.ttsNormalizedText || text,
           speakerType: isDialogue ? "dialogue" : "narration"
@@ -135,9 +135,20 @@ export async function inspectJob(jobDir, { target = "summary", full = false } = 
 
   // Inspect Characters
   if (target === "characters" || target === "all") {
-    if (hasStoryBible || hasReferenceSet) {
+    let refSetObj = await safeReadJson(currentRefSetPath);
+    if (!refSetObj && existsSync(join(absJobDir, "assets/character-references"))) {
+      try {
+        const refFiles = (await readdir(join(absJobDir, "assets/character-references")))
+          .filter(f => f.startsWith("reference-set-r") && f.endsWith(".json"))
+          .sort().reverse();
+        if (refFiles.length > 0) {
+          refSetObj = await safeReadJson(join(absJobDir, "assets/character-references", refFiles[0]));
+        }
+      } catch {}
+    }
+
+    if (hasStoryBible || refSetObj) {
       const storyBibleObj = await safeReadJson(storyBiblePath);
-      const refSetObj = await safeReadJson(currentRefSetPath);
       const distinctnessObj = await safeReadJson(distinctnessPath);
 
       const bibleMap = new Map();
@@ -181,11 +192,12 @@ export async function inspectJob(jobDir, { target = "summary", full = false } = 
 
   // Inspect Scene Prompts
   if (target === "scenes" || target === "all") {
-    if (hasCompiledPrompts || hasRenderPlan) {
-      const renderPlanObj = await safeReadJson(renderPlanPath);
+    const renderPlanObj = await safeReadJson(renderPlanPath);
+    const scenePlanObj = await safeReadJson(join(absJobDir, "planning/scene-plan.json"));
 
-      const slots = [];
-      if (existsSync(compiledPromptsDir)) {
+    const slots = [];
+    if (existsSync(compiledPromptsDir)) {
+      try {
         const files = (await readdir(compiledPromptsDir)).filter(f => f.endsWith(".json"));
         for (const file of files) {
           const req = await safeReadJson(join(compiledPromptsDir, file));
@@ -198,8 +210,20 @@ export async function inspectJob(jobDir, { target = "summary", full = false } = 
             composition: req.composition || {}
           });
         }
-      }
+      } catch {}
+    } else if (scenePlanObj?.scenes) {
+      scenePlanObj.scenes.forEach(sc => {
+        slots.push({
+          visualSlotId: sc.sceneId,
+          positivePrompt: sc.promptHint || sc.visualDescription || sc.narrativeText || "",
+          negativePrompt: "",
+          castOnFrame: (sc.characterIds || []).map(id => ({ characterId: id })),
+          composition: {}
+        });
+      });
+    }
 
+    if (slots.length > 0 || renderPlanObj) {
       result.scenes = {
         slotCount: slots.length,
         slots,
