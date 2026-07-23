@@ -75,7 +75,11 @@ async function resolveEngine(hostConfig, requested) {
 async function resolveBookSource(bookId) {
   const bases = [
     join(ROOT, "data/yadam/corpus/raw/books.gutenberg", bookId, "source.txt"),
-    join(ROOT, "data/yadam/corpus/raw/github.corpus-repos", bookId, "source.txt")
+    join(ROOT, "data/yadam/corpus/raw/github.corpus-repos", bookId, "source.txt"),
+    join(ROOT, "data/yadam/corpus/raw/manual", bookId, "source.txt"),
+    join(ROOT, "data/yadam/corpus/raw/gongu", bookId, "source.txt"),
+    join(ROOT, "data/yadam/corpus/raw/wikisource.ko", bookId, "source.txt"),
+    join(ROOT, "data/yadam/corpus/raw/wikisource.en", bookId, "source.txt")
   ];
   for (const p of bases) {
     if (existsSync(p)) {
@@ -90,7 +94,7 @@ async function resolveBookSource(bookId) {
 async function main() {
   const args = parseArgs(process.argv);
   const bookId = args.book || "gutenberg-1342";
-  const targetMinutes = Number(args.minutes || 90);
+  const targetMinutes = Number(args.minutes || 120); // sleep-longform default
   const chapterLimit = args.chapters ? Number(args.chapters) : Infinity;
   const dryRun = Boolean(args.dry);
 
@@ -100,7 +104,13 @@ async function main() {
   const isClaude = engine.engineId === "claude-cli";
 
   const adaptation = profile.adaptation || {};
-  console.log(`[sleep-classics] book=${bookId} minutes=${targetMinutes} engine=${engine.engineId}(${engine.version || engine.executable})`);
+  // Sleep-audiobook length policy: floor 80 min, up to ~7h. Operator picks the target.
+  const floorMin = adaptation.floorMinutes || 80;
+  const maxMin = adaptation.maxMinutes || (profile.targetMinutes?.max ?? 420);
+  if (targetMinutes < floorMin || targetMinutes > maxMin) {
+    throw new Error(`--minutes ${targetMinutes} out of range: must be ${floorMin}..${maxMin} (수면 낭독: 최소 ${floorMin}분, 최대 ${maxMin}분)`);
+  }
+  console.log(`[sleep-classics] book=${bookId} minutes=${targetMinutes} (floor ${floorMin}, max ${maxMin}) engine=${engine.engineId}(${engine.version || engine.executable})`);
 
   // 1) Resolve source + PD clearance
   const { text: rawText, evidence } = await resolveBookSource(bookId);
@@ -140,8 +150,13 @@ async function main() {
   await writeFile(join(outDir, "chapter-map.json"), JSON.stringify(chapterMap, null, 2), "utf8");
 
   // Serialization: a long novel is split into ~targetMinutes "parts". Select the
-  // slice of chunks whose cumulative estKoreanChars fills one part (this part index),
-  // so a 90-min episode is "Part N" rather than the whole 30-hour novel.
+  // slice of chunks whose cumulative estKoreanChars fills one part (this part index).
+  // Sleep-audiobook length policy: each part must be >= floorMinutes (80), and the
+  // operator's target may run up to maxMinutes (~7h). A leftover runt part below the
+  // floor is merged into the previous part so no episode is shorter than the floor.
+  const cpm = adaptation.charsPerMinute || 270;
+  const floorMinutes = adaptation.floorMinutes || 80;
+  const floorChars = floorMinutes * cpm;
   const targetChars = chapterMap.targetTotalKoreanChars;
   const parts = [];
   {
@@ -157,6 +172,14 @@ async function main() {
       }
     }
     if (cur.length) parts.push(cur);
+  }
+  // Merge a sub-floor final part into the previous one (no under-80-min episode).
+  if (parts.length >= 2) {
+    const lastChars = parts[parts.length - 1].reduce((a, c) => a + c.estKoreanChars, 0);
+    if (lastChars < floorChars) {
+      const runt = parts.pop();
+      parts[parts.length - 1].push(...runt);
+    }
   }
   const partChunks = parts[partIndex] || [];
   console.log(`[serialize] novel splits into ${parts.length} parts of ~${targetMinutes}min; running part ${partNum}/${parts.length} (${partChunks.length} chapters)`);
@@ -234,6 +257,7 @@ async function main() {
     introText: adapted[0].text,
     totalKoreanChars,
     lexicon,
+    floorMinutes: adaptation.floorMinutes || 80,
     introOpts: { charsPerMinute: adaptation.charsPerMinute || 270, minSeconds: 40, maxSeconds: 180 }
   });
 

@@ -191,7 +191,10 @@ export function recommendBooks(workspaceRoot, options = {}) {
   const roots = [
     join(workspaceRoot, "data/yadam/corpus/raw/books.gutenberg"),
     join(workspaceRoot, "data/yadam/corpus/raw/github.corpus-repos"),
-    join(workspaceRoot, "data/yadam/corpus/raw/manual")
+    join(workspaceRoot, "data/yadam/corpus/raw/manual"),
+    join(workspaceRoot, "data/yadam/corpus/raw/gongu"),
+    join(workspaceRoot, "data/yadam/corpus/raw/wikisource.ko"),
+    join(workspaceRoot, "data/yadam/corpus/raw/wikisource.en")
   ];
   for (const root of roots) {
     if (!existsSync(root)) continue;

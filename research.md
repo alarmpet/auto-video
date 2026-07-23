@@ -227,7 +227,7 @@ npm run yadam:dashboard
 - **Long Books ($estFaithfulMinutes > 180$):** `abridged-night` 모드로 Beat-Budget Keep-set 커버리지 축약 적용 (`sourceCompressionRatio: 0.39` 수면 Pacing 유지 + 부드러운 축약 고지 표기).
 | 대본 QA | HPSL·창작 twist 밸리데이터 | 각색 밸리데이터(커버리지·길이·수면톤·한역오염) |
 
-### 7.2 코퍼스 이용등급(`allowedUse`)과 프로필별 접근 격리 (**치명 계약**)
+### 7.2 코퍼스 이용등급(`allowedUse`)과 다중 출처 탐색기 (Multi-Root Source Resolver) (**치명 계약**)
 
 `corpus-license-evidence.schema.json` / `retrieval-packet.schema.json`의 `allowedUse` enum에 **additive**로 `full_text_adaptation`을 추가한다(기존 값 비파괴). 기존 리트리벌은 `verbatimCopyForbidden: true`를 유지하며, 전문 각색은 sleep-classics 전용 조회 경로에서만 허용된다.
 
@@ -235,8 +235,12 @@ npm run yadam:dashboard
 |---|---|---|
 | `paraphrase_seed_only` | 구조/모티프 시드(≤400자 preview) | 창작 전 프로필 |
 | `setting_meta_only` | 배경·메타만 (CC-BY-SA 등) | 창작 전 프로필 |
-| `full_text_adaptation` | 전문 각색 원본 | **`sleep-classics`만** |
+| `full_text_adaptation` | 전문 각색 원본 (Gutenberg, Wikisource ko/en, Gongu 등) | **`sleep-classics`만** |
 | `none` | 사용 불가 | 없음 |
+
+**다중 출처 원문 탐색기 (Multi-Root Source Resolver):**
+- 대본 각색기(`sleep-classics-adapt.mjs`) 및 대시보드 추천(`sc-console.mjs`)은 기존 `books.gutenberg` 외에도 `github.corpus-repos`, `manual`, `gongu`, `wikisource.ko`, `wikisource.en` 등 다중 코퍼스 리포지토리를 투명하게 탐색한다.
+- 한국어 근대 작품(`language: "ko"`)은 현대 재번역본 침해 차단을 위해 콘솔 **`REVIEW 큐`**로 안전 수집되며, 운영자의 1-클릭 승인(Operator Clearance)으로 승격된다.
 
 **하드필터 (회귀 테스트 `allowed-use-isolation.test.mjs`로 고정):**
 - 창작(`scriptMode != adaptation`) 조회는 `full_text_adaptation` 원문을 **절대 리트리벌하지 못한다.**
