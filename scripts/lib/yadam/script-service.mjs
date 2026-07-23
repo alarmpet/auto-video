@@ -128,7 +128,9 @@ export async function finalizeScriptPackage({ jobDir }) {
           text,
           sceneRole: sc.sceneRole || null,
           delivery: sc.delivery || null,
-          preferredSceneId: sc.sceneId || null
+          preferredSceneId: sc.sceneId || null,
+          location: sc.location || sc.setting || null,
+          characterIds: sc.characterIds || sc.castOnFrame || null
         });
       }
     } else {
@@ -143,7 +145,9 @@ export async function finalizeScriptPackage({ jobDir }) {
           text: pText,
           sceneRole: null,
           delivery: null,
-          preferredSceneId: null
+          preferredSceneId: null,
+          location: null,
+          characterIds: null
         });
       });
     }
@@ -198,7 +202,9 @@ export async function finalizeScriptPackage({ jobDir }) {
       ttsNormalizedText,
       ttsNormalizedHash,
       ttsOptionsHash,
-      sceneRole: ts.sceneRole || undefined
+      sceneRole: ts.sceneRole || undefined,
+      location: ts.location || undefined,
+      characterIds: ts.characterIds || undefined
     };
   });
 

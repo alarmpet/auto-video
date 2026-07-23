@@ -46,3 +46,32 @@ test("resolveJobVisualGlossMap falls back cleanly when visual-gloss.json does no
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("resolveSettingLock uses job visual-gloss for unregistered location names", async () => {
+  const { resolveSettingLock } = await import("../../scripts/lib/yadam/images/scene-visual-binding.mjs");
+  const jobGloss = [
+    ["달빛 나루터", "moonlit river ferry dock with wooden pier"],
+    ["은장도", "ornate silver dagger"]
+  ];
+  const lock = resolveSettingLock({
+    narrativeText: "달빛 나루터에서 배가 도착했다.",
+    locations: [{ locationId: "location:dabbit", name: "달빛 나루터" }],
+    blockId: "block-gloss-1",
+    jobVisualGloss: jobGloss
+  });
+  assert.equal(lock.locationSource, "visual_gloss");
+  assert.match(lock.location, /moonlit river ferry dock/i);
+  assert.equal(lock.locationName, "달빛 나루터");
+});
+
+test("resolveSettingLock still uses hard LOCATION_ENGLISH_GLOSS when present", async () => {
+  const { resolveSettingLock } = await import("../../scripts/lib/yadam/images/scene-visual-binding.mjs");
+  const lock = resolveSettingLock({
+    narrativeText: "산아래마을 골목으로 들어섰다.",
+    locations: [{ locationId: "location:village", name: "산아래마을" }],
+    blockId: "block-hard-1",
+    jobVisualGloss: [["산아래마을", "should not win over hard gloss"]]
+  });
+  assert.equal(lock.locationSource, "bible");
+  assert.match(lock.location, /foothill village/i);
+});
