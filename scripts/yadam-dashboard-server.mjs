@@ -492,34 +492,46 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/actions/sc/tts" && method === "POST") {
       const body = await readBody(req);
-      const host = await loadHostConfig(workspaceRoot).catch(() => ({}));
       const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
       if (!st.hasScript) {
         return sendJson(res, 400, { ok: false, error: `대본 없음 — 먼저 대본 생성. (${st.scriptPath})` });
       }
-      // Preflight Supertonic health
-      const baseUrl = host.supertonic?.baseUrl || "http://127.0.0.1:3093";
-      let up = false;
-      try {
-        const r = await fetch(new URL("/health", baseUrl).toString(), { signal: AbortSignal.timeout(3000) });
-        up = r.ok;
-      } catch { up = false; }
-      if (!up) {
-        return sendJson(res, 400, { ok: false, error: "Supertonic 서버 응답 없음 — ▶ Supertonic 기동 먼저 실행하세요." });
-      }
-      return sendJson(res, 200, { ok: true, ready: true, note: "Supertonic 준비됨. 씬별 합성 스크립트 연결 예정(다음 단계).", scriptPath: st.scriptPath });
+      const voice = body.voice || getVoices(workspaceRoot).selectedVoice;
+      const result = startTtsAction({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 90,
+        part: body.part || 1,
+        voice
+      });
+      return sendJson(res, 200, result);
     }
 
     if (path === "/api/actions/sc/assemble" && method === "POST") {
       const body = await readBody(req);
       const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
-      const missing = [];
-      if (!st.hasScript) missing.push("대본(script.txt)");
-      if (!st.hasAudio) missing.push("오디오(audio/)");
-      if (missing.length) {
-        return sendJson(res, 400, { ok: false, error: `선행 산출물 없음: ${missing.join(", ")}`, dir: st.dir });
+      if (!st.hasScript) {
+        return sendJson(res, 400, { ok: false, error: `대본(script.txt) 없음 — 먼저 대본 생성 및 오디오 합성 진행 필요.`, dir: st.dir });
       }
-      return sendJson(res, 200, { ok: true, ready: true, note: "대본+오디오 준비됨. ffmpeg 조립 연결 예정(다음 단계).", dir: st.dir });
+      const result = startAssembleAction({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 90,
+        part: body.part || 1
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (path === "/api/actions/sc/seo" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book parameter required" });
+      const result = generateSeoMetadata({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 90,
+        part: body.part || 1
+      });
+      return sendJson(res, 200, result);
     }
 
     // static

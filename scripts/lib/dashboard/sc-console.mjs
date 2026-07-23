@@ -302,6 +302,79 @@ export function ambientPrompts() {
   };
 }
 
+export function startTtsAction({ workspaceRoot, book, minutes = 90, part = 1, voice }) {
+  const argv = [
+    "scripts/sleep-classics-tts.mjs",
+    "--book", String(book),
+    "--minutes", String(minutes),
+    "--part", String(part)
+  ];
+  if (voice) argv.push("--voice", String(voice));
+  return startTask({
+    name: "sc-tts", argv, cwd: workspaceRoot,
+    meta: { book, minutes, part, voice }
+  });
+}
+
+export function startAssembleAction({ workspaceRoot, book, minutes = 90, part = 1 }) {
+  const argv = [
+    "scripts/sleep-classics-assemble.mjs",
+    "--book", String(book),
+    "--minutes", String(minutes),
+    "--part", String(part)
+  ];
+  return startTask({
+    name: "sc-assemble", argv, cwd: workspaceRoot,
+    meta: { book, minutes, part }
+  });
+}
+
+export function generateSeoMetadata({ workspaceRoot, book, minutes = 90, part = 1 }) {
+  const cacheDir = join(workspaceRoot, "exports/.seo-cache");
+  mkdirSync(cacheDir, { recursive: true });
+  const cachePath = join(cacheDir, `${book}-${minutes}min-part${part}.json`);
+
+  if (existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(readFileSync(cachePath, "utf8"));
+      return { ok: true, cached: true, metadata: cached };
+    } catch {}
+  }
+
+  const meta = BOOK_META[book] || { title: book, authorName: "Unknown", authorDeath: null, firstPub: null };
+  const pdNotice = buildPdLicenseNotice({
+    bookId: book,
+    titleKo: meta.title || book,
+    authorName: meta.authorName || "Unknown",
+    authorDeathYear: meta.authorDeath,
+    firstPublicationYear: meta.firstPub
+  });
+
+  const metadata = {
+    bookId: book,
+    minutes,
+    part,
+    titles: [
+      { type: "sleep", title: filterForbiddenEfficacyClaims(`잠 안 오는 밤, 마음이 고요해지는 ${meta.title || book} (${part}부) | 수면 오디오북`) },
+      { type: "modern", title: filterForbiddenEfficacyClaims(`${meta.title || book} - 시대를 뛰어넘는 인생의 지혜 (${part}부) | 명작 소설`) },
+      { type: "asmr", title: filterForbiddenEfficacyClaims(`스르륵 잠드는 ${meta.title || book} (${part}부) | 귓속말 수면 소설`) }
+    ],
+    summary3Lines: filterForbiddenEfficacyClaims(`${meta.title || book}의 깊은 감성을 현대적이고 포근한 수면 낭독 톤으로 재해석하였습니다. 편안한 마음으로 깊은 수면에 빠져들어 보세요.`),
+    pdNotice,
+    fullDescription: filterForbiddenEfficacyClaims(`잠 안 오는 밤, 마음을 가라앉히는 고전 오디오북 수면 낭독입니다.\n\n${pdNotice}`),
+    thumbnailCopies: [
+      { main: "생각이 너무 많은 밤에", sub: "편안한 수면 낭독" },
+      { main: "마음이 조용해지는 소설", sub: "수면 오디오북" }
+    ],
+    tags: filterForbiddenEfficacyClaims(`${meta.title || book}, 오디오북, 수면오디오북, 수면소설, 꿀잠, 고전문학, 오만과편견, 백색소음`),
+    hashtags: ["#수면오디오북", "#오디오북", "#수면소설", "#꿀잠", "#고전문학"]
+  };
+
+  try { writeFileSync(cachePath, JSON.stringify(metadata, null, 2) + "\n", "utf8"); } catch {}
+
+  return { ok: true, cached: false, metadata };
+}
+
 /** Preconditions for TTS/assemble: does a generated script exist for this book? */
 export function scriptStatus({ workspaceRoot, book, minutes = 90, part = 1 }) {
   const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
