@@ -98,11 +98,19 @@ export const VOICE_DEFINITIONS = Object.freeze({
 
 export const SAMPLE_TEXT_KO = "조용한 밤하늘 아래, 나뭇잎이 바람에 부드럽게 흔들립니다. 편안하게 숨을 쉬며, 이제 따뜻하고 깊은 이야기 속으로 빠져듭니다.";
 
+const SUPERTONIC_ENGINE_SAMPLE_DIR = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\public\\voice-samples";
+
 export function resolveSamplePath({ workspaceRoot, voiceId }) {
   if (!VOICE_WHITELIST.includes(voiceId)) {
     throw new Error(`Invalid voiceId: ${voiceId}. Must be one of ${VOICE_WHITELIST.join(", ")}`);
   }
-  return join(workspaceRoot, `data/sleep-classics/samples/${voiceId}_s0.9_ts8.wav`);
+  const customPath = join(workspaceRoot, `data/sleep-classics/samples/${voiceId}_s0.9_ts8.wav`);
+  if (existsSync(customPath)) return customPath;
+
+  const enginePath = join(SUPERTONIC_ENGINE_SAMPLE_DIR, `${voiceId}.wav`);
+  if (existsSync(enginePath)) return enginePath;
+
+  return customPath;
 }
 
 export function getVoiceCatalog({ workspaceRoot }) {

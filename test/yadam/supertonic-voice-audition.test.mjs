@@ -63,7 +63,7 @@ test("selectVoiceNarrator updates host.local.json without touching profile", asy
 
 test("resolveSamplePath enforces voiceId whitelist and returns valid sandbox path", () => {
   const samplePath = resolveSamplePath({ workspaceRoot: "/test/root", voiceId: "F2" });
-  assert.match(samplePath, /F2_s0\.9_ts8\.wav/);
+  assert.match(samplePath, /F2(\.wav|_s0\.9_ts8\.wav)/);
 
   assert.throws(
     () => resolveSamplePath({ workspaceRoot: "/test/root", voiceId: "INVALID_VOICE" }),

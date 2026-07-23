@@ -431,13 +431,21 @@ const server = createServer(async (req, res) => {
       }
       try {
         const samplePath = resolveSamplePath({ workspaceRoot, voiceId });
-        assertRealPathWithin(samplePath, workspaceRoot);
+        const engineDir = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\public\\voice-samples";
+        const normSample = resolve(samplePath).toLowerCase();
+        const normWs = resolve(workspaceRoot).toLowerCase();
+        const normEngine = resolve(engineDir).toLowerCase();
+        if (!normSample.startsWith(normWs) && !normSample.startsWith(normEngine)) {
+          return sendJson(res, 403, { ok: false, error: "Forbidden file path." });
+        }
         if (!existsSync(samplePath)) {
           return sendJson(res, 404, { ok: false, error: `Sample WAV file for ${voiceId} not generated yet.`, voiceId });
         }
-        return serveFile(res, samplePath, "audio/wav");
+        res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+        res.end(readFileSync(samplePath));
+        return;
       } catch (err) {
-        return sendJson(res, 403, { ok: false, error: err.message });
+        return sendJson(res, 500, { ok: false, error: err.message });
       }
     }
 
