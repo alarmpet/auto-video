@@ -18,3 +18,13 @@ Please rewrite only the sentence(s) named in `allowedReplacements` to clear the 
 
 - Make the smallest edit that clears the violation; preserve the rhythm, register, and imagery of the surrounding text.
 - If a violation cannot be cleared without changing meaning, names, or facts, leave the sentence as close to the original as possible rather than inventing new content.
+
+## Zero-token safety constraints (mandatory)
+
+- Output JSON only. No markdown fences, no prose outside the schema.
+- Edit only sentences listed in `allowedReplacements`; leave every other sentence byte-identical.
+- Do not invent names, places, events, dialogue, or facts not present in the input.
+- Do not add, remove, merge, or split sentences; sentence count must be unchanged.
+- Prefer the smallest style-only edit that clears the listed violation.
+- If the violation cannot be cleared without changing meaning, keep the original sentence text.
+- Never return an empty `repairedText` string.

@@ -74,10 +74,11 @@ test("generateJson sends a deterministic, schema-formatted, zero-keep-alive requ
   assert.equal(chatRequest.body.stream, false);
   assert.equal(chatRequest.body.keep_alive, 0);
   assert.deepEqual(chatRequest.body.format, REPAIR_SCHEMA);
-  assert.deepEqual(chatRequest.body.messages, [
-    { role: "system", content: "system prompt" },
-    { role: "user", content: "user prompt" }
-  ]);
+  // segment_repair stages inject zero-token safety constraints into the system prompt
+  assert.equal(chatRequest.body.messages[0].role, "system");
+  assert.match(chatRequest.body.messages[0].content, /system prompt/);
+  assert.match(chatRequest.body.messages[0].content, /Zero-token safety constraints/);
+  assert.deepEqual(chatRequest.body.messages[1], { role: "user", content: "user prompt" });
 
   assert.equal(result.model, lock.model);
   assert.equal(result.modelDigest, lock.digest);

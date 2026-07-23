@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import Ajv2020 from "ajv/dist/2020.js";
-import { performAllChecks, performSceneChecks } from "../../scripts/lib/yadam/script-validators.mjs";
+import {
+  performAllChecks,
+  performSceneChecks,
+  checkCrossSegmentNgramBoundary,
+  tokenizeForNgram,
+  ngramSet
+} from "../../scripts/lib/yadam/script-validators.mjs";
 
 const SCRIPT_QA = {
   dialogueRatioMin: 0.35,
@@ -370,6 +376,51 @@ test("legacy structured defaults preserve the original ending repeat list", () =
     assert.match(legacyConfig, /endings: \["지요", "어요", "을까요", "군요", "네요", "습니다"\]/u);
     assert.doesNotMatch(legacyConfig, /"니까요"/u);
   });
+});
+
+test("tokenizeForNgram and ngramSet build stable 5-grams", () => {
+  const tokens = tokenizeForNgram("첫째 사건이 있었고 둘째 사건도 있었고 셋째 사건도 있었다");
+  assert.ok(tokens.length >= 5);
+  const grams = ngramSet(tokens, 5);
+  assert.ok(grams.size >= 1);
+});
+
+test("checkCrossSegmentNgramBoundary flags shared 5-grams at segment edges", () => {
+  const sharedTail =
+    "그날 밤 마을 사람들이 모두 모여서 큰 결정을 내렸고 그 결정은 모두를 바꾸었다";
+  const scenes = [
+    {
+      segmentId: "segment-01",
+      sceneId: "ep01-s001",
+      sourceText: `앞부분 이야기는 달랐습니다. ${sharedTail}`
+    },
+    {
+      segmentId: "segment-02",
+      sceneId: "ep01-s010",
+      sourceText: `${sharedTail} 그리고 다음 날 아침이 밝았습니다.`
+    }
+  ];
+  const hits = checkCrossSegmentNgramBoundary(scenes, { n: 5, boundaryTokens: 80 });
+  assert.ok(hits.length >= 1, "expected at least one cross-segment n-gram hit");
+  assert.equal(hits[0].checkId, "cross_segment_ngram");
+  assert.equal(hits[0].segmentId, "segment-02");
+  assert.match(hits[0].message, /Cross-segment 5-gram echo/);
+});
+
+test("performSceneChecks includes cross_segment_ngram check for multi-segment input", () => {
+  const shared =
+    "그날 밤 마을 사람들이 모두 모여서 큰 결정을 내렸고 그 결정은 모두를 바꾸었다";
+  const result = performSceneChecks(
+    [
+      { segmentId: "segment-01", sceneId: "ep01-s001", sourceText: `도입부입니다. ${shared}` },
+      { segmentId: "segment-02", sceneId: "ep01-s010", sourceText: `${shared} 이어서 결말이 옵니다.` }
+    ],
+    SCRIPT_QA
+  );
+  const check = result.checks.find(c => c.name === "Cross-segment n-gram boundary check");
+  assert.ok(check, "cross-segment check must be present");
+  assert.equal(check.passed, false);
+  assert.ok(result.violations.some(v => v.checkId === "cross_segment_ngram"));
 });
 
 test("production QA reports use structured schema 1.1.0 while other artifacts stay 1.0.0", async () => {

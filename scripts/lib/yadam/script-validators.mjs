@@ -257,8 +257,105 @@ const CHECK_NAMES = {
   narration_block: "Narration 500 chars limit check",
   double_conjunction: "Double conjunction check",
   time_redundancy: "Time redundancy check",
-  long_sentence: "Long sentences check"
+  long_sentence: "Long sentences check",
+  cross_segment_ngram: "Cross-segment n-gram boundary check"
 };
+
+/**
+ * Tokenize for cross-segment n-gram comparison (Korean/Latin mixed).
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function tokenizeForNgram(text) {
+  return String(text || "")
+    .normalize("NFKC")
+    .replace(/["'`“”‘’]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .map(t => t.trim())
+    .filter(t => t.length >= 2);
+}
+
+/**
+ * Build n-gram set from a token list.
+ * @param {string[]} tokens
+ * @param {number} n
+ * @returns {Set<string>}
+ */
+export function ngramSet(tokens, n = 5) {
+  const out = new Set();
+  if (!Array.isArray(tokens) || tokens.length < n) return out;
+  for (let i = 0; i <= tokens.length - n; i += 1) {
+    out.add(tokens.slice(i, i + n).join(" "));
+  }
+  return out;
+}
+
+/**
+ * Cross-validate adjacent segments for shared 5-grams near segment boundaries.
+ * Detects phrase echo that global whole-script minCount thresholds miss.
+ *
+ * @param {Array<{segmentId?: string|null, sceneId?: string|null, sourceText?: string, sentences?: Array<{text:string}>}>} indexedScenes
+ * @param {{ n?: number, boundaryTokens?: number, maxHitsPerBoundary?: number }} [options]
+ * @returns {Array<{checkId:string, segmentId:string|null, sceneId:string|null, sentenceIndex:number|null, severity:string, message:string}>}
+ */
+export function checkCrossSegmentNgramBoundary(indexedScenes, options = {}) {
+  const n = Number.isFinite(options.n) ? options.n : 5;
+  const boundaryTokens = Number.isFinite(options.boundaryTokens) ? options.boundaryTokens : 80;
+  const maxHitsPerBoundary = Number.isFinite(options.maxHitsPerBoundary) ? options.maxHitsPerBoundary : 3;
+
+  // Preserve first-seen order of segments
+  const segmentOrder = [];
+  const bySegment = new Map();
+  for (const scene of indexedScenes || []) {
+    const segId = scene?.segmentId;
+    if (segId == null || segId === "") continue;
+    if (!bySegment.has(segId)) {
+      bySegment.set(segId, []);
+      segmentOrder.push(segId);
+    }
+    bySegment.get(segId).push(scene);
+  }
+  if (segmentOrder.length < 2) return [];
+
+  const violations = [];
+  for (let i = 1; i < segmentOrder.length; i += 1) {
+    const prevId = segmentOrder[i - 1];
+    const currId = segmentOrder[i];
+    const prevScenes = bySegment.get(prevId) || [];
+    const currScenes = bySegment.get(currId) || [];
+    if (!prevScenes.length || !currScenes.length) continue;
+
+    const prevText = prevScenes.map(s => s.sourceText || "").join("\n");
+    const currText = currScenes.map(s => s.sourceText || "").join("\n");
+    const prevTokens = tokenizeForNgram(prevText);
+    const currTokens = tokenizeForNgram(currText);
+    const prevTail = prevTokens.slice(-boundaryTokens);
+    const currHead = currTokens.slice(0, boundaryTokens);
+    const prevGrams = ngramSet(prevTail, n);
+    const currGrams = ngramSet(currHead, n);
+
+    const shared = [];
+    for (const gram of currGrams) {
+      if (prevGrams.has(gram)) shared.push(gram);
+      if (shared.length >= maxHitsPerBoundary) break;
+    }
+    if (!shared.length) continue;
+
+    const firstCurr = currScenes[0];
+    for (const phrase of shared) {
+      violations.push({
+        checkId: "cross_segment_ngram",
+        segmentId: currId,
+        sceneId: firstCurr.sceneId ?? null,
+        sentenceIndex: 0,
+        severity: "warning",
+        message: `Cross-segment ${n}-gram echo at boundary ${prevId}→${currId}: "${phrase}"`
+      });
+    }
+  }
+  return violations;
+}
 
 function indexSentences(sourceText) {
   const text = String(sourceText || "");
@@ -564,6 +661,22 @@ export function performSceneChecks(scenes, scriptQa = {}) {
     }
   }
   checks.push(buildCheck("time_redundancy", timeRedundancy));
+
+  // Cross-segment boundary n-gram pass: catch phrase echo between adjacent segments
+  // that whole-script minCount thresholds often miss at longform scale.
+  const crossSeg = checkCrossSegmentNgramBoundary(indexedScenes, {
+    n: config.crossSegmentNgramSize ?? 5,
+    boundaryTokens: config.crossSegmentBoundaryTokens ?? 80,
+    maxHitsPerBoundary: config.crossSegmentMaxHits ?? 3
+  }).map(v =>
+    makeViolation(
+      "cross_segment_ngram",
+      indexedScenes.find(s => s.sceneId === v.sceneId) || { segmentId: v.segmentId, sceneId: v.sceneId, sentences: [] },
+      v.sentenceIndex,
+      v.message
+    )
+  );
+  checks.push(buildCheck("cross_segment_ngram", crossSeg));
 
   const violations = checks.flatMap(check => check.violations);
   return { gateStatus: violations.length === 0 ? "pass" : "warning", checks, violations };

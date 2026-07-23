@@ -39,7 +39,38 @@ test("assessIdentityDistinctness flags needsRegen when critic detects samePerson
     assert.equal(report.flaggedPairs.length, 1);
     assert.equal(report.charactersToRegen.includes("char1"), true);
     assert.equal(report.charactersToRegen.includes("char2"), true);
+    const pair = report.flaggedPairs[0];
+    assert.equal(pair.samePerson, true);
+    assert.ok(Array.isArray(pair.similarityReasons));
+    assert.ok(pair.similarityReasons.some(r => /face|identical/i.test(r)));
+    assert.ok(pair.colorAxis);
+    assert.equal(pair.colorAxis.match, false);
+    assert.equal(pair.colorAxis.mismatch, true);
+    assert.equal(pair.colorAxis.charA, "deep navy blue");
+    assert.equal(pair.colorAxis.charB, "earthy brown");
 
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("assessIdentityDistinctness reports wardrobe color axis match evidence on deterministic fail", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "test-distinctness-color-"));
+  try {
+    const jobDir = join(tmpDir, "job-color");
+    mkdirSync(join(jobDir, "assets/character-references"), { recursive: true });
+    const batch = {
+      characters: [
+        { charId: "char1", gender: "male", wardrobeColorFamily: "deep navy blue", faceShape: "oval" },
+        { charId: "char2", gender: "male", wardrobeColorFamily: "Deep Navy Blue", faceShape: "oval" }
+      ]
+    };
+    const report = await assessIdentityDistinctness({ jobDir, batch });
+    assert.equal(report.status, "needs_review");
+    assert.equal(report.flaggedPairs[0].samePerson, true);
+    assert.equal(report.flaggedPairs[0].colorAxis.match, true);
+    assert.ok(report.flaggedPairs[0].similarityReasons.includes("wardrobe_color_family_match"));
+    assert.equal(report.flaggedPairs[0].faceShape.match, true);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

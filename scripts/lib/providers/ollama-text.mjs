@@ -18,10 +18,62 @@ import { loadValidatedCheckpoint, writeLlmCheckpoint } from "../pipeline/llm-che
 
 // Bump when generateJson's result shape or validation semantics change in a
 // way that would make an old checkpoint's payload unsafe to resume from.
-const OLLAMA_TEXT_RUNNER_VERSION = "1.0.0";
+const OLLAMA_TEXT_RUNNER_VERSION = "1.1.0";
 
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 const compiledSchemaCache = new WeakMap();
+
+/**
+ * Hard template constraints injected into every local style-repair call so the
+ * model cannot invent content when operating in the zero-token-cost path.
+ * Callers may pre-include this block; generateJson re-applies it idempotently.
+ */
+export const ZERO_TOKEN_REPAIR_CONSTRAINTS = Object.freeze([
+  "## Zero-token safety constraints (mandatory)",
+  "- Output JSON only. No markdown fences, no prose outside the schema.",
+  "- Edit only sentences listed in allowedReplacements; leave every other sentence byte-identical.",
+  "- Do not invent names, places, events, dialogue, or facts not present in the input.",
+  "- Do not add, remove, merge, or split sentences; sentence count must be unchanged.",
+  "- Prefer the smallest style-only edit that clears the listed violation.",
+  "- If the violation cannot be cleared without changing meaning, keep the original sentence text."
+].join("\n"));
+
+/**
+ * Ensure the system prompt carries the zero-token repair constraint block.
+ * Idempotent: will not double-append if already present.
+ * @param {string} system
+ * @returns {string}
+ */
+export function enforceRepairSystemPrompt(system) {
+  const base = String(system || "").trim();
+  if (!base) return ZERO_TOKEN_REPAIR_CONSTRAINTS;
+  if (base.includes("Zero-token safety constraints")) return base;
+  return `${base}\n\n${ZERO_TOKEN_REPAIR_CONSTRAINTS}`;
+}
+
+/**
+ * Reject empty / whitespace-only required string leaves so a 0-token or
+ * truncated model reply cannot pass schema as an empty repair.
+ * @param {unknown} value
+ * @param {object} schema
+ */
+function assertNonEmptyRequiredStrings(value, schema) {
+  if (!schema || typeof schema !== "object" || schema.type !== "object") return;
+  if (!value || typeof value !== "object") return;
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const props = schema.properties || {};
+  for (const key of required) {
+    const prop = props[key];
+    if (!prop || prop.type !== "string") continue;
+    const v = value[key];
+    if (typeof v !== "string" || !v.trim()) {
+      throw ollamaTextError(
+        "ollama_text_empty_required_string",
+        `Ollama repair returned empty required string field: ${key}`
+      );
+    }
+  }
+}
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -197,9 +249,13 @@ export function createOllamaTextEngine({
       }
       const locked = await lockPromise;
 
+      // Local style-repair path: lock the system template so empty/inventive replies fail closed.
+      const isRepairStage = typeof stageId === "string" && /repair/i.test(stageId);
+      const effectiveSystem = isRepairStage ? enforceRepairSystemPrompt(system) : system;
+
       const checkpointIdentity = {
         jobId, stageId, targetId, route, modelDigest: locked.digest,
-        promptHash: hashCanonical({ system, user }), schemaHash: hashCanonical(schema),
+        promptHash: hashCanonical({ system: effectiveSystem, user }), schemaHash: hashCanonical(schema),
         runnerVersion: OLLAMA_TEXT_RUNNER_VERSION
       };
       if (jobDir) {
@@ -227,7 +283,7 @@ export function createOllamaTextEngine({
           keep_alive: 0,
           options: { temperature: 0, seed: 1701 },
           messages: [
-            { role: "system", content: system },
+            { role: "system", content: effectiveSystem },
             { role: "user", content: user }
           ]
         };
@@ -260,6 +316,9 @@ export function createOllamaTextEngine({
         if (typeof content !== "string") {
           throw ollamaTextError("ollama_text_content_missing", "Ollama chat response content missing");
         }
+        if (!content.trim()) {
+          throw ollamaTextError("ollama_text_content_empty", "Ollama chat response content is empty");
+        }
         const responseHash = sha256(Buffer.from(content, "utf8"));
         let value;
         try {
@@ -273,6 +332,9 @@ export function createOllamaTextEngine({
             responseHash,
             errors: validate.errors
           });
+        }
+        if (isRepairStage) {
+          assertNonEmptyRequiredStrings(value, schema);
         }
 
         return {
