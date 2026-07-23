@@ -1,0 +1,165 @@
+/**
+ * Supertonic TTS 10-Voice Audiobook Audition & Selection Module.
+ *
+ * Provides curated 10-voice palette (5 Male: M1..M5, 5 Female: F1..F5)
+ * tailored for sleep audiobooks with sleep preset alignment (speed: 0.9, step: 8).
+ */
+
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+export const VOICE_WHITELIST = Object.freeze([
+  "M1", "M2", "M3", "M4", "M5",
+  "F1", "F2", "F3", "F4", "F5"
+]);
+
+export const VOICE_DEFINITIONS = Object.freeze({
+  M1: {
+    voiceId: "M1",
+    gender: "male",
+    titleKo: "M1 - 수면 낭독 중저음 베이스",
+    titleEn: "M1 - Soothing Deep Bass",
+    description: "울림이 깊고 안정적인 따뜻한 베이스 톤 (고전 소설 메인 낭독 추천)",
+    bestFor: ["novel", "classic"]
+  },
+  M2: {
+    voiceId: "M2",
+    gender: "male",
+    titleKo: "M2 - 지적인 아카데믹 톤",
+    titleEn: "M2 - Intellectual Academic",
+    description: "명확하고 차분한 지적인 낭독 톤 (수필, 사상 및 철학서 추천)",
+    bestFor: ["philosophy", "essay"]
+  },
+  M3: {
+    voiceId: "M3",
+    gender: "male",
+    titleKo: "M3 - 포근한 이야기꾼 톤",
+    titleEn: "M3 - Warm Storyteller",
+    description: "친근하고 부드러운 구비 낭독 톤 (동화, 전래동화, 민담 추천)",
+    bestFor: ["fairy_tale", "folklore"]
+  },
+  M4: {
+    voiceId: "M4",
+    gender: "male",
+    titleKo: "M4 - 나이트 라디오 DJ 톤",
+    titleEn: "M4 - Night Radio DJ",
+    description: "감미롭고 부드러운 저음의 귓속말 톤 (야간 심야 수면 유도 낭독)",
+    bestFor: ["novel", "essay"]
+  },
+  M5: {
+    voiceId: "M5",
+    gender: "male",
+    titleKo: "M5 - 클래식 서사 낭독 톤",
+    titleEn: "M5 - Epic Classic Narrator",
+    description: "기품 있고 묵직한 정통 클래식 낭독 톤 (대서사시, 영웅 소설 추천)",
+    bestFor: ["novel", "classic"]
+  },
+  F1: {
+    voiceId: "F1",
+    gender: "female",
+    titleKo: "F1 - 수면 낭독 온화한 톤",
+    titleEn: "F1 - Gentle Warm Comfort",
+    description: "깊고 포근하며 위로감을 주는 온화한 톤 (고전 소설 메인 낭독 추천)",
+    bestFor: ["novel", "classic"]
+  },
+  F2: {
+    voiceId: "F2",
+    gender: "female",
+    titleKo: "F2 - 차분한 아나운서 톤",
+    titleEn: "F2 - Calm Articulate Announcer",
+    description: "또박또박하고 깔끔한 명료한 톤 (수필, 명상 및 에세이 추천)",
+    bestFor: ["essay", "philosophy"]
+  },
+  F3: {
+    voiceId: "F3",
+    gender: "female",
+    titleKo: "F3 - 감성 동화 낭독 톤",
+    titleEn: "F3 - Tender Fairy Storyteller",
+    description: "부드럽고 맑은 느낌의 동화 낭독 톤 (동화 및 어린이 고전 추천)",
+    bestFor: ["fairy_tale", "folklore"]
+  },
+  F4: {
+    voiceId: "F4",
+    gender: "female",
+    titleKo: "F4 - 잔잔한 밤 라디오 톤",
+    titleEn: "F4 - Velvet Night Radio",
+    description: "몽환적이고 감성적인 속삭임 톤 (수면 유도 낭독 추천)",
+    bestFor: ["novel", "essay"]
+  },
+  F5: {
+    voiceId: "F5",
+    gender: "female",
+    titleKo: "F5 - 자연스러운 서사 낭독 톤",
+    titleEn: "F5 - Modern Fluent Narrator",
+    description: "유려하고 세련된 현대적 서사 낭독 톤 (장편 클래식 추천)",
+    bestFor: ["novel", "classic"]
+  }
+});
+
+export const SAMPLE_TEXT_KO = "조용한 밤하늘 아래, 나뭇잎이 바람에 부드럽게 흔들립니다. 편안하게 숨을 쉬며, 이제 따뜻하고 깊은 이야기 속으로 빠져듭니다.";
+
+export function resolveSamplePath({ workspaceRoot, voiceId }) {
+  if (!VOICE_WHITELIST.includes(voiceId)) {
+    throw new Error(`Invalid voiceId: ${voiceId}. Must be one of ${VOICE_WHITELIST.join(", ")}`);
+  }
+  return join(workspaceRoot, `data/sleep-classics/samples/${voiceId}_s0.9_ts8.wav`);
+}
+
+export function getVoiceCatalog({ workspaceRoot }) {
+  let selectedVoice = "M1";
+
+  // Read host.local.json if present
+  const hostPath = join(workspaceRoot, "config/host.local.json");
+  if (existsSync(hostPath)) {
+    try {
+      const cfg = JSON.parse(readFileSync(hostPath, "utf8"));
+      if (cfg?.sleepClassics?.tts?.voice && VOICE_WHITELIST.includes(cfg.sleepClassics.tts.voice)) {
+        selectedVoice = cfg.sleepClassics.tts.voice;
+      }
+    } catch {}
+  }
+
+  const voices = VOICE_WHITELIST.map(id => {
+    const meta = VOICE_DEFINITIONS[id];
+    const samplePath = resolveSamplePath({ workspaceRoot, voiceId: id });
+    return {
+      ...meta,
+      samplePath,
+      hasSample: existsSync(samplePath),
+      isSelected: id === selectedVoice
+    };
+  });
+
+  return {
+    ok: true,
+    selectedVoice,
+    voices
+  };
+}
+
+export function selectVoiceNarrator({ workspaceRoot, voiceId, scope = "global" }) {
+  if (!VOICE_WHITELIST.includes(voiceId)) {
+    return { ok: false, error: `Invalid voiceId: ${voiceId}` };
+  }
+
+  if (scope === "global") {
+    const hostPath = join(workspaceRoot, "config/host.local.json");
+    let cfg = {};
+    if (existsSync(hostPath)) {
+      try { cfg = JSON.parse(readFileSync(hostPath, "utf8")); } catch {}
+    }
+
+    if (!cfg.sleepClassics) cfg.sleepClassics = {};
+    if (!cfg.sleepClassics.tts) cfg.sleepClassics.tts = {};
+    cfg.sleepClassics.tts.voice = voiceId;
+
+    mkdirSync(join(workspaceRoot, "config"), { recursive: true });
+    writeFileSync(hostPath, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+  }
+
+  return {
+    ok: true,
+    selectedVoice: voiceId,
+    scope
+  };
+}
