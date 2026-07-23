@@ -264,4 +264,5 @@ async function loadVoices() {
 
 loadEngines();
 loadVoices();
+fetchRecommendations();
 
