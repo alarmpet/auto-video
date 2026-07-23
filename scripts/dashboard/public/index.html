@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>auto-video dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>auto-video</h1>
+      <p class="muted">로컬 오퍼레이터 대시보드 · 127.0.0.1 only</p>
+    </div>
+    <div class="top-actions">
+      <button id="btnRefresh" type="button">새로고침</button>
+      <button id="btnPreflight" type="button" class="secondary">Preflight</button>
+      <button id="btnSmokeDry" type="button" class="secondary">CapCut smoke</button>
+      <button id="btnSmokeLive" type="button" class="secondary">CapCut live draft</button>
+      <button id="btnFullSmoke" type="button" class="secondary">Full mock smoke</button>
+      <button id="btnOpenCapCut" type="button" class="secondary">CapCut 실행</button>
+    </div>
+  </header>
+
+  <section class="status-bar" id="statusBar">로딩 중…</section>
+
+  <main class="layout">
+    <aside class="panel jobs-panel">
+      <div class="panel-head">
+        <h2>Jobs</h2>
+        <span class="badge" id="jobCount">0</span>
+      </div>
+      <div id="jobList" class="job-list"></div>
+    </aside>
+
+    <section class="panel detail-panel">
+      <div class="panel-head">
+        <h2 id="detailTitle">Job detail</h2>
+        <div class="tab-nav hidden" id="tabNav">
+          <button type="button" class="tab-btn active" data-tab="summary">📊 요약</button>
+          <button type="button" class="tab-btn" data-tab="script">📜 대본</button>
+          <button type="button" class="tab-btn" data-tab="characters">👥 캐릭터</button>
+          <button type="button" class="tab-btn" data-tab="scenes">🎬 장면 프롬프트</button>
+          <button type="button" class="tab-btn" data-tab="ops">⚙️ 운영</button>
+        </div>
+      </div>
+      <div id="detailEmpty" class="empty">왼쪽에서 job을 선택하세요.</div>
+      <div id="detailBody" class="hidden">
+        <!-- TAB 1: Summary -->
+        <div id="tabSummary" class="tab-content active">
+          <div class="card wide">
+            <h3>파이프라인 요약 & 산출물 현황</h3>
+            <div id="summaryOverview"></div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Script -->
+        <div id="tabScript" class="tab-content hidden">
+          <div class="card wide">
+            <h3>대본 전문 (script/final.txt)</h3>
+            <pre id="scriptFinalText" class="code-box">로딩 중...</pre>
+          </div>
+          <div class="card wide">
+            <h3>씬별 자막 명세 (script-scenes.json)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Scene ID</th><th>구분</th><th>자막 텍스트</th></tr>
+                </thead>
+                <tbody id="scriptScenesTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Characters -->
+        <div id="tabCharacters" class="tab-content hidden">
+          <div class="card wide">
+            <h3>캐릭터 바이블 & 프롬프트 앵커</h3>
+            <div id="characterListGrid" class="char-grid"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: Scenes -->
+        <div id="tabScenes" class="tab-content hidden">
+          <div class="card wide">
+            <h3>Visual Slot별 컴파일 프롬프트 (Google Flow)</h3>
+            <div id="scenesListAccordion"></div>
+          </div>
+        </div>
+
+        <!-- TAB 5: Operations (Existing Detail Cards) -->
+        <div id="tabOps" class="tab-content hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>상태</h3>
+            <dl id="detailMeta"></dl>
+          </div>
+          <div class="card">
+            <h3>CapCut</h3>
+            <dl id="detailCapcut"></dl>
+            <div class="row-actions">
+              <button type="button" id="btnRevealJob" class="secondary">Job 폴더</button>
+              <button type="button" id="btnRevealHandoff" class="secondary">Handoff</button>
+              <button type="button" id="btnRevealDraft" class="secondary">Draft 폴더</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>산출물</h3>
+            <ul id="detailFiles" class="file-list"></ul>
+          </div>
+          <div class="card wide">
+            <h3>파이프라인 / 승인 게이트</h3>
+            <div class="row-actions">
+              <button type="button" id="btnRun" class="secondary">run</button>
+              <button type="button" id="btnResume" class="secondary">resume</button>
+              <button type="button" id="btnCancel" class="secondary">cancel</button>
+              <button type="button" id="btnStatus" class="secondary">status</button>
+            </div>
+            <div class="gate-form">
+              <label>select-concept option
+                <input id="inpConcept" placeholder="concept-c01" />
+              </label>
+              <button type="button" id="btnSelectConcept" class="secondary">select-concept</button>
+              <label>approve-concept artifact-set-hash
+                <input id="inpHash1" placeholder="64-char hex" />
+              </label>
+              <button type="button" id="btnApprove1" class="secondary">approve-concept</button>
+              <label>select-thumbnail-copy
+                <input id="inpCopy" placeholder="copy-01" />
+              </label>
+              <button type="button" id="btnSelectCopy" class="secondary">select-thumbnail</button>
+              <label>approve-production artifact-set-hash
+                <input id="inpHash2" placeholder="64-char hex" />
+              </label>
+              <button type="button" id="btnApprove2" class="secondary">approve-production</button>
+            </div>
+            <p class="muted" id="gateHints"></p>
+          </div>
+          <div class="card wide">
+            <h3>최근 history</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>stage</th><th>to</th><th>at</th></tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- /tabOps -->
+        <pre id="detailJson" class="code"></pre>
+      </div>
+    </section>
+  </main>
+
+  <section class="panel log-panel">
+    <div class="panel-head"><h2>Action log</h2></div>
+    <pre id="log" class="code log"></pre>
+  </section>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

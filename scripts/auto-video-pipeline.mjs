@@ -22,6 +22,7 @@ import { assembleAllSegments, publishFinalVideo, loadFinalQa } from "./lib/yadam
 
 import { createMasterOrchestrator } from "./lib/pipeline/master-orchestrator.mjs";
 import { renderReviewBundle } from "./lib/pipeline/review-bundle.mjs";
+import { inspectJob, formatInspectReport } from "./lib/yadam/inspect-service.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -70,6 +71,12 @@ const definitions = {
   },
   cancel: {
     job: { type: "string", required: true }
+  },
+  inspect: {
+    job: { type: "string", required: true },
+    target: { type: "string", required: false, enum: ["summary", "script", "characters", "scenes", "all"] },
+    format: { type: "string", required: false, enum: ["text", "json"] },
+    full: { type: "boolean", required: false }
   }
 };
 
@@ -291,6 +298,17 @@ async function main() {
           status: state.status
         }
       }));
+    } else if (command === "inspect") {
+      const target = args.target || "summary";
+      const format = args.format || "text";
+      const full = Boolean(args.full);
+      const inspectRes = await inspectJob(args.job, { target, full });
+      if (format === "json") {
+        console.log(JSON.stringify(inspectRes, null, 2));
+      } else {
+        const text = formatInspectReport({ result: inspectRes, target, format: "text", full });
+        console.log(text);
+      }
     }
   } catch (err) {
     console.log(JSON.stringify({

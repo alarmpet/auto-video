@@ -1,0 +1,201 @@
+> **IMPORTANT GUIDELINE:**
+> 본 문서는 `auto-video` (Yadam Video Pipeline) 사의 전체 시스템 구조, 파이프라인, 모듈 간 계약, 데이터 흐름, 품질 게이트 및 CLI 동작 원리를 총망라한 **단일 진실 원천(Single Source of Truth) 보고서**입니다.
+> **아키텍처 변경, 신규 기능 추가, 리팩토링 또는 주요 코드 변경 작업 수행 시에는 반드시 작업 전후로 본 문서(`research.md`)를 최신 변경사항에 맞게 업데이트해야 합니다.** 모든 서브에이전트 및 작업자는 작업을 진행할 때 본 문서를 우선적으로 참조하십시오.
+
+---
+
+# Yadam Video Pipeline (auto-video) 종합 아키텍처 및 세부 기술 보고서
+
+## 1. 개요 (System Overview)
+
+`auto-video` 프로젝트는 꿀잠성경(Yadam) 채널 및 수면/위로형 장편/단편 스토리 비디오를 자동 생성하는 **로컬 우선(Local-First) 결정적 비디오 파이프라인**입니다.
+
+### 1.1 핵심 포지셔닝 및 설계 철학
+- **로컬 전용 무비용 LLM 실행:** 외부 API 토큰 소비 없이 로컬 Ollama (`gemma4:12b`, `llama3:8b` 등 잠긴 digest) 및 구독형 CLI (`claude-cli`, `codex-cli`, `antigravity-cli`, `grok-build-cli`)를 활용합니다.
+- **결정적 안전성 (Determinism & Reproducibility):** 모든 스테이지는 canonical JSON hashing (`sha256Bytes`, `hashCanonical`)으로 인풋/아웃풋 무결성을 검증하며, 임의 상태 변경을 엄격히 금지합니다.
+- **무결성 파이프라인 원칙:** 가짜 QA 패스(Pass Shell)의 상위 승격을 금지하며, 원문 유지 및 수리 원칙(Repair Policy)을 통해 불완전 산출물 유입 시 자동 복구 및 검증을 거칩니다.
+- **다중 배포 모드:** CapCut 렌더링 배포(`delivery.mode: capcut`), Google Flow live 이미지 생성, Supertonic 음성 합성, Ffmpeg 파이프라인 결합을 통합 지원합니다.
+
+---
+
+## 2. 시스템 아키텍처 및 상태 머신 (Architecture & State Machine)
+
+### 2.1 파이프라인 19단계 스테이지 계약 (`YADAM_STAGES`)
+마스터 오케스트레이터([scripts/lib/pipeline/master-orchestrator.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/pipeline/master-orchestrator.mjs)) 및 스테이지 레지스트리([scripts/lib/pipeline/stage-registry.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/pipeline/stage-registry.mjs))에 정의된 19개 순차 스테이지입니다.
+
+```mermaid
+flowchart TD
+    A[concept_options] -->|userGate: concept_selection| B[concept_selection]
+    B --> C[approval_1_bundle]
+    C -->|userGate: approval_1| D[approval_1]
+    D --> E[story_bible]
+    E --> F[script_plan]
+    F --> G[episode_outline]
+    G --> H[segment_drafts]
+    H --> I[final_script_qa]
+    I --> J[thumbnail_plan]
+    J -->|userGate: thumbnail_copy_selection| K[thumbnail_copy_selection]
+    K --> L[approval_2_previews]
+    L --> M[approval_2_bundle]
+    M -->|userGate: approval_2| N[approval_2]
+    N --> O[reference_promotion]
+    O --> P[full_tts]
+    P --> Q[production_images]
+    Q --> R[segment_assembly]
+    R --> S[final_publish]
+```
+
+#### 스테이지 상세 명세표
+| # | Stage ID | Service Method | Required Artifact Roles | Success Event | User Gate |
+|---|---|---|---|---|---|
+| 1 | `concept_options` | `generateConceptOptions` | `pipeline.request` | `CONCEPT_OPTIONS_READY` | - |
+| 2 | `concept_selection` | - | `yadam.concept.options` | `CONCEPT_SELECTED` | `concept_selection` |
+| 3 | `approval_1_bundle` | `buildApprovalOneBundle` | `yadam.concept.options`, `yadam.concept.selection` | `APPROVAL_ONE_BUNDLE_READY` | - |
+| 4 | `approval_1` | - | `yadam.approval.1.bundle`, `yadam.concept.selection`, `yadam.hook.brief`, `yadam.outline` | `APPROVAL_ONE_GRANTED` | `approval_1` |
+| 5 | `story_bible` | `buildStoryBible` | `yadam.approval.1` | `STORY_BIBLE_READY` | - |
+| 6 | `script_plan` | `buildScriptPlan` | `yadam.story.bible`, `yadam.outline` | `SCRIPT_PLAN_READY` | - |
+| 7 | `episode_outline` | `buildEpisodeOutline` | `yadam.script.plan`, `yadam.story.bible` | `EPISODE_OUTLINE_READY` | - |
+| 8 | `segment_drafts` | `draftNextSegment` | `yadam.script.plan`, `yadam.story.bible`, `yadam.episode.outline` | `SEGMENT_DRAFTED` | - |
+| 9 | `final_script_qa` | `finalizeScriptPackage` | `yadam.script.plan`, `yadam.script.segment` | `SCRIPT_PACKAGE_READY` | - |
+| 10 | `thumbnail_plan` | `generateThumbnailPlan` | `yadam.script.scenes`, `yadam.story.bible`, `yadam.scene.plan` | `THUMBNAIL_OPTIONS_READY` | - |
+| 11 | `thumbnail_copy_selection` | - | `yadam.thumbnail.plan` | `THUMBNAIL_COPY_SELECTED` | `thumbnail_copy_selection` |
+| 12 | `approval_2_previews` | `buildApproval2Previews` | `yadam.scene.plan`, `yadam.thumbnail.plan`, `yadam.thumbnail.selection`, `yadam.story.bible` | `APPROVAL_TWO_PREVIEWS_READY` | - |
+| 13 | `approval_2_bundle` | `buildApprovalTwoBundle` | `yadam.script.final_text`, `yadam.script.scenes`, `yadam.script.qa`, `yadam.coverage.script`, `yadam.thumbnail.selection`, `yadam.thumbnail.guide`, `yadam.preview.manifest` | `APPROVAL_TWO_BUNDLE_READY` | - |
+| 14 | `approval_2` | - | `yadam.approval.2.bundle`, `yadam.script.final_text`, `yadam.script.scenes`, `yadam.scene.plan` | `APPROVAL_TWO_GRANTED` | `approval_2` |
+| 15 | `reference_promotion` | `promoteApprovedReferenceSet` | `yadam.approval.2` | `REFERENCE_SET_PROMOTED` | - |
+| 16 | `full_tts` | `runFullTts` | `yadam.approval.2`, `yadam.script.scenes`, `yadam.scene.plan` | `AUDIO_PASSED` | - |
+| 17 | `production_images` | `generateProductionImages` | `yadam.audio.manifest`, `yadam.audio.timeline`, `yadam.render_plan_input`, `yadam.approval.2`, `yadam.character.reference-set`, `yadam.character.reference-pointer` | `IMAGES_PASSED` | - |
+| 18 | `segment_assembly` | `assembleAllSegments` | `yadam.approval.2`, `yadam.script.final_text`, `yadam.script.scenes`, `yadam.audio.manifest`, `yadam.audio.timeline`, `yadam.render_plan_input`, `yadam.render.plan`, `yadam.image.asset-manifest`, `yadam.image.visual-qa`, `yadam.thumbnail.final`, `yadam.thumbnail.qa`, `yadam.coverage.audio`, `yadam.coverage.visual` | `SEGMENTS_PASSED` | - |
+| 19 | `final_publish` | `publishFinalVideo` | `yadam.segment.manifest` | `FINAL_QA_PASSED` | - |
+
+### 2.2 파이프라인 동시성 및 리소스 잠금 (Resource Locking)
+- **작업 단위 프로세스 락 (`acquireLock`):** `jobDir/pipeline.lock`을 생성하여 프로세스 PID 및 Lease ID를 기록. PID 생존 검사 및 300초 타임아웃 격리(quarantine) 지원.
+- **리소스 단위 원자적 락 (`resource-lock.mjs`):** `exports/.locks/<resource>.lock` 디렉토리에 원자적 락 파일 배치. `yadam-image-<jobId>`, `comfyui`, `supertonic-tts` 등 공유 가공 자원에 대한 경쟁 방지.
+
+---
+
+## 3. 디렉토리 구조 및 핵심 모듈 역할 (Directory Map)
+
+```
+c:\Users\petbl\auto-video\
+├── config/                     # 호스트 및 프로필 설정 (host.local.json, profiles/)
+├── data/yadam/
+│   ├── reference/              # 레퍼런스 데이터뱅크 (name-bank.v1.json, arc-structure.v2.json 등)
+│   └── corpus/                 # 공공도서/성경 코퍼스 데이터
+├── docs/                       # 운영 룬북, 손보유 계약 및 실행 플랜
+│   ├── superpowers/plans/      # 태스크별 기술 이행 계획서
+│   ├── yadam-operator-runbook.md
+│   └── agent-handoff-contract.md
+├── exports/                    # 잡 실행별 산출물 스토리지 (<slug>/ 및 .locks/)
+├── prompts/yadam/              # LLM 스테이지 프롬프트 템플릿 (.md)
+├── schemas/yadam/              # 48개 JSON Schema 검증 명세 (.schema.json)
+├── scripts/
+│   ├── auto-video-pipeline.mjs # CLI 통합 메인 엔트리포인트
+│   ├── yadam-dashboard-server.mjs # 127.0.0.1:8787 로컬 웹 대시보드 서버
+│   └── lib/
+│       ├── pipeline/           # 오케스트레이터, 상태 머신, 스토어, 캐시, 리소스 락
+│       ├── providers/          # 외부/로컬 실행기 (google-flow, supertonic, codex, ollama)
+│       ├── capcut/             # CapCut 드래프트 어댑터 및 전달 모듈
+│       └── yadam/              # 비즈니스 로직 서비스 (script, image, tts, video, approval 등)
+└── test/yadam/                 # node:test 기반 통합/유닛 테스트 수트 (58개 테스트 파일)
+```
+
+---
+
+## 4. 모듈별 상세 서브시스템 (Subsystem Deep Dive)
+
+### 4.1 스크립트 & 내러티브 서비스 (`script-service`, `segment-drafter`)
+- **장편 HPSL 파이프라인:** 60분 이상 장편 콘텐츠의 경우 `episode_outline` -> `segment_drafts` (세그먼트 단위) 점진 작성 후 `final_script_qa`에서 단일 대본 패키지로 합성.
+- **HPSL (Hook - Problem - Story - Lesson) 구조 검증:** 세그먼트별 단락 중복, 불필요 반복문, 글자 수 한도, 문체 감정 곡선 준수 여부를 `script-validators.mjs`로 엄격히 체크.
+- **대본 품질 게이트 (`script-quality`):** 어휘 반복도, 어미 중복, 원문 인용 규칙 및 비기독교인 위로 톤 6단계 우선순위 검증.
+
+### 4.2 영문명 레지스트리 및 캐릭터 차별화 (`name-romanizer`, `differentiation-allocator`)
+- **이름 이원화 (Korean Spoken vs Roman Sheet):**
+  - 자막/TTS (`script-scenes.json` sourceText): 한글 이름 100% 보존.
+  - 비주얼 시트/이미지 프롬프트: 개정 로마자 표기법([name-romanizer.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/name-romanizer.mjs)) 및 `name-bank.v1.json`의 `roman` 필드를 이용해 `Seokju`, `Pansul` 등의 로마자 표기 사용.
+  - 한글 삭제(Strip) 전 `nameGloss` 치환을 먼저 실행하여 내러티브 내 `"석주가 판술을 노려본다"` → `"Seokju glares at Pansul"`과 같이 주어/목적어가 소실되는 버그 방지.
+- **데이터 보존 계약 (Scene-Plan → Audio Scenes):**
+  - `script-service.mjs`에서 `scene-plan` 바인딩 시 `location` 및 `characterIds` 정보를 `audio.scenes` 및 `visualSlots`에 손실 없이 전달하여 `visual-density-planner.mjs`의 `location_shift` (+3.0) 및 `focal_change` (+1.5) 점수 보정이 정확하게 발동하도록 계약 보장.
+- **결정적 차별화 축 할당기 ([differentiation-allocator.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/images/differentiation-allocator.mjs)):**
+  - 동일 성별·유사 역할 캐릭터 쌍에 대해 `wardrobeColorFamily` (의상 색군) 및 `faceShape` (얼굴형)이 절대로 중복되지 않는 disjoint pool에서 seed 기반으로 결정적 배정.
+  - LLM 작성 결과물에서 축 키워드가 누락될 경우 앵커로 자동 보존.
+
+### 4.3 이미지 프롬프트 파이프라인 및 Google Flow 어댑터 (`prompt-compiler`, `provider-production`, `google-flow`)
+- **Single Authority Positive Prompt:** `compileImageRequest`가 정밀 조립 및 검증한 `positivePrompt`를 생성 후, `provider-production.mjs`에서 중복 재조립 없이 그대로 Flow 엔진으로 전달.
+- **전체 캐스트 레퍼런스 정합성:** 프롬프트의 `castOnFrame` (최대 3명) 라벨(`"Image 1 is...", "Image 2 is..."`)과 업로드되는 레퍼런스 이미지 파일 개수를 1:1로 완전 일치시켜 조연 정체성 파괴 버그 방지.
+- **스타일 오염 차단 ([prompt-safety.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/providers/google-flow/prompt-safety.mjs)):** Hermes 성경 프로젝트 잔재 문구(`biblical history style`)를 완전히 제거하고 프로필 중립 문구(`figurative illustration style`) 적용.
+- **Pairwise Distinctness QA Gate ([identity-distinctness.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/images/identity-distinctness.mjs)):** 캐릭터 레퍼런스 시트 생성 직후 로컬 비전 크리틱(`gemma4:12b`)으로 캐릭터 쌍별 동일인 여부(`samePerson`)를 판정하여 `needs_review` 제어.
+
+### 4.4 음성 합성 & 오디오 타임라인 (`tts-service-core`, `audio-timeline`)
+- **Supertonic TTS 엔진:** `supertonic-http` 또는 `supertonic-cli`를 통해 씬별 오디오 파일 생성.
+- **음성 정규화 (Audio Normalization):** ffmpeg/ffprobe 기반으로 RMS/LUFS 수치 규격화 및 트림 처리.
+- **정확한 타임라인 매핑:** `audio-timeline.mjs`에서 씬별 정확한 듀레이션 및 자막 타임코드를 생성하고, `audio-needs-review.mjs`로 무음/잘림 현상 검증.
+
+### 4.5 CapCut 드래프트 렌더링 & 전달 모듈 (`capcut-draft-adapter`, `delivery-mode`)
+- **CapCut Draft Exporter:** `scripts/lib/capcut/` 모듈을 통해 CapCut 프로젝트 구조(draft_content.json, draft_meta.info) 생성.
+- **듀레이션 상한 게이트:** CapCut 배정 기본 최대 600초 (10분) 제한을 두어 안전성을 보장하며, 초과 시 안전 조치 실행.
+
+### 4.6 관측 & 대본·캐릭터·장면 프롬프트 통합 인스펙터 (`inspect-service.mjs`, `yadam-dashboard-server.mjs`)
+- **Read-Only 관측 계층 (Observation Layer):** 파이프라인 쓰기 경로 및 원장 스키마를 전혀 변경하지 않고, 잡 디렉토리 내 산출물(`script/final.txt`, `script-scenes.json`, `story-bible.json`, `current-reference-set.json`, `compiled-image-requests`, `qa-report.json`)을 안전하게 읽어 추출·합성하는 관측 전용 계층.
+- **공통 Envelope & Partial Job 보호:** 진행 중인 잡에서 산출물이 비어 있더라도 `stageHints`, `missingArtifacts`, `warnings`를 포함한 Envelope로 HTTP 200 반환 (예외 throw 방지).
+- **RESTful API & 파일 서빙 샌드박스:**
+  - `GET /api/jobs/:jobId/inspect?target=summary|script|characters|scenes|all`: 대시보드 웹 탭용 지연 로딩 API.
+  - `GET /api/jobs/:jobId/file?path=...`: 잡 디렉토리 내 이미지(`.png`, `.jpg`, `.webp`) 서빙 샌드박스 (`assertRealPathWithin` 보안 검증).
+- **웹 대시보드 UI 탭 (`http://127.0.0.1:8787`):** `[📊 요약]`, `[📜 대본]`, `[👥 캐릭터]`, `[🎬 장면 프롬프트]`, `[⚙️ 운영]` 5개 시각적 탭 제공.
+
+---
+
+## 5. 데이터 스키마 및 원장 (Data Schemas & Ledger)
+
+모든 데이터 구조는 `schemas/yadam/*.schema.json`에 정의된 48개의 Strict JSON Schema에 따라 무결성이 검증됩니다.
+
+주요 스키마:
+- `story-bible.schema.json`: 캐릭터(`englishName` 포함), 장소, 소품, 스포일러 인장 명세.
+- `compiled-image-request.schema.json`: 컴파일된 positive/negative 프롬프트, identity 앵커, castOnFrame 구조.
+- `character-differentiation.schema.json`: 나이대, 체격, 얼굴형, 머리모양, 의상 색군 차별화 축.
+- `identity-distinctness-report.schema.json`: 시트간 Pairwise QA 검사 보고서.
+- `visual-gloss.schema.json`: 잡별 고유 한/영 시각 용어집.
+
+---
+
+## 6. CLI 및 운영 룬북 (CLI Commands & Operation Runbook)
+
+### 6.1 메인 CLI 엔트리포인트 (`scripts/auto-video-pipeline.mjs`)
+```bash
+# 1. 신규 잡 생성
+node scripts/auto-video-pipeline.mjs new --profile yadam --mode reference --source "우주를 날아가는 고양이" --minutes 10 --seed 42 --instructions "신비로운 연출"
+
+# 2. 파이프라인 진행상태 확인
+node scripts/auto-video-pipeline.mjs status --job exports/<job-slug>
+
+# 3. 대본·캐릭터·장면 프롬프트 통합 콘솔 조회 (Console Inspector)
+node scripts/auto-video-pipeline.mjs inspect --job exports/<job-slug> [--target summary|script|characters|scenes|all] [--format text|json] [--full]
+
+# 3. 파이프라인 실행 / 재개 / 취소
+node scripts/auto-video-pipeline.mjs run --job exports/<job-slug>
+node scripts/auto-video-pipeline.mjs resume --job exports/<job-slug>
+node scripts/auto-video-pipeline.mjs cancel --job exports/<job-slug>
+
+# 4. 사용자 승인 게이트 명령
+node scripts/auto-video-pipeline.mjs select-concept --job exports/<job-slug> --option concept-c01
+node scripts/auto-video-pipeline.mjs approve-concept --job exports/<job-slug> --artifact-set-hash <hash>
+node scripts/auto-video-pipeline.mjs select-thumbnail-copy --job exports/<job-slug> --copy copy-01
+node scripts/auto-video-pipeline.mjs approve-production --job exports/<job-slug> --artifact-set-hash <hash>
+```
+
+### 6.2 대시보드 서버
+```bash
+# 로컬 전용 UI (http://127.0.0.1:8787/)
+npm run yadam:dashboard
+```
+
+---
+
+## 7. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)
+
+1. **문서 동기화 의무 (Mandatory Document Update):**
+   - 시스템 파이프라인 스테이지 변경, 스키마 수정, 주요 락 또는 프로비저닝 로직 수정 시 **반드시 본 문서(`research.md`)를 즉시 수정**해야 합니다.
+2. **테스트 주도 변경 (RED/GREEN Workflow):**
+   - 코드 변경 시 먼저 `test/yadam/` 내에 실패하는 테스트(RED)를 작성하고, 구현 후 성공(GREEN)을 확인한 뒤 커밋하십시오.
+3. **결정성 및 Provenance 유지:**
+   - LLM 결과물 수리(Repair) 시 앵커 텍스트 원문을 유지해야 하며, 위조된 QA 상태(Pass Shell)를 승격시키지 마십시오.
