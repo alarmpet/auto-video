@@ -78,14 +78,17 @@
         </div>
       </div>
 
-      <!-- 3) 음성 생성 -->
+      <!-- 3) 음성 생성 & 성우 선택 -->
       <div class="card">
-        <h3>③ 🔊 음성 생성</h3>
+        <h3>③ 🔊 음성 생성 & 성우 선택</h3>
         <div class="row-actions">
           <button type="button" id="scBtnTtsServer" class="secondary">▶ Supertonic 기동</button>
           <button type="button" id="scBtnTts" class="secondary">🔊 음성 합성</button>
         </div>
         <p class="muted" style="font-size:12px;">서버가 꺼져 있으면 먼저 기동. 토큰 0 (로컬 TTS).</p>
+        <div style="margin-top:8px;padding-top:6px;border-top:1px solid #223;">
+          <span class="muted" style="font-size:11px;">현재 선택 성우: <strong id="scCurrentVoiceBadge" style="color:#58a6ff;">M1</strong></span>
+        </div>
       </div>
 
       <!-- 4/5) 앰비언트 & 조립 -->
@@ -96,6 +99,26 @@
           <button type="button" id="scBtnAssemble" class="secondary">🎬 영상 조립</button>
         </div>
         <p class="muted" style="font-size:12px;">이미지 생성은 외부 도구. 조립은 ffmpeg (토큰 0).</p>
+      </div>
+    </div>
+
+    <!-- 🎤 성우 오디션 패널 (10보이스 10초 샘플 청취 및 선택) -->
+    <div class="card wide" style="margin-top:12px;">
+      <div style="display:flex;align-items:center;justify-space-between;">
+        <h3 style="margin:0;">🎤 오디오북 성우 선택 & 10초 샘플 청취 (Supertonic 10 Voices)</h3>
+        <span class="muted" style="font-size:11px;">수면 프리셋 (속도 0.9 · 8-Step) 샘플</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;">
+        <!-- 남성 성우 5선 (M1~M5) -->
+        <div>
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">남성 성우 5선 (Male Narrators)</h4>
+          <div id="scMaleVoiceList" style="display:grid;gap:6px;"></div>
+        </div>
+        <!-- 여성 성우 5선 (F1~F5) -->
+        <div>
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#f778ba;">여성 성우 5선 (Female Narrators)</h4>
+          <div id="scFemaleVoiceList" style="display:grid;gap:6px;"></div>
+        </div>
       </div>
     </div>
 

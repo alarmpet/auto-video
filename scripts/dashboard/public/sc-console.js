@@ -204,4 +204,64 @@ $("scBtnAssemble").addEventListener("click", async () => {
   else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
 });
 
+// ---- 성우 오디션 및 선택 ----
+async function loadVoices() {
+  const data = await api("/api/actions/sc/voices");
+  if (!data.ok || !data.voices) return;
+
+  const currentBadge = $("scCurrentVoiceBadge");
+  if (currentBadge) currentBadge.textContent = data.selectedVoice;
+
+  const maleBox = $("scMaleVoiceList");
+  const femaleBox = $("scFemaleVoiceList");
+  if (!maleBox || !femaleBox) return;
+
+  maleBox.innerHTML = "";
+  femaleBox.innerHTML = "";
+
+  for (const v of data.voices) {
+    const card = document.createElement("div");
+    const isSel = v.voiceId === data.selectedVoice;
+    card.style.cssText = `padding:8px;border:1px solid ${isSel ? "#3fb950" : "#2a3550"};border-radius:6px;background:${isSel ? "rgba(63,185,80,0.08)" : "#161b22"};display:grid;gap:4px;`;
+
+    const titleColor = v.gender === "male" ? "#58a6ff" : "#f778ba";
+    card.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-weight:bold;font-size:12px;color:${titleColor};">${v.titleKo}</span>
+        ${isSel ? '<span class="badge good" style="font-size:10px;">선택됨</span>' : ''}
+      </div>
+      <p style="margin:2px 0;font-size:11px;" class="muted">${v.description}</p>
+      <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
+        <audio controls preload="none" src="/api/actions/sc/voice-sample?voice=${v.voiceId}" style="height:24px;flex:1;max-width:180px;"></audio>
+        <button type="button" class="${isSel ? 'primary' : 'secondary'}" style="font-size:11px;padding:2px 8px;" ${isSel ? 'disabled' : ''}>
+          ${isSel ? '메인 성우' : '성우 선택'}
+        </button>
+      </div>
+    `;
+
+    const selectBtn = card.querySelector("button");
+    if (!isSel) {
+      selectBtn.addEventListener("click", async () => {
+        const scope = document.querySelector('input[name="scScope"]:checked')?.value || "global";
+        const r = await api("/api/actions/sc/select-voice", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ voiceId: v.voiceId, scope })
+        });
+        if (r.ok) {
+          log(`성우 선택: ${v.titleKo} (${scope === "global" ? "전역 영속" : "세션"})`);
+          await loadVoices();
+        } else {
+          log(`성우 선택 실패: ${r.error}`);
+        }
+      });
+    }
+
+    if (v.gender === "male") maleBox.appendChild(card);
+    else femaleBox.appendChild(card);
+  }
+}
+
 loadEngines();
+loadVoices();
+
