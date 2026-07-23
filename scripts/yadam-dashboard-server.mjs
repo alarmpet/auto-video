@@ -23,6 +23,17 @@ import { loadHostConfig } from "./lib/pipeline/profile-registry.mjs";
 import { runPreflightSuite } from "./lib/pipeline/preflight-suite.mjs";
 import { openCapCutEditor } from "./lib/capcut/launch.mjs";
 import { findCapCutExe } from "./lib/capcut/runtime.mjs";
+import {
+  getEngines,
+  selectEngine,
+  recommendBooks,
+  startScript,
+  startTtsServer,
+  ambientPrompts,
+  scriptStatus,
+  getTask,
+  listTasks
+} from "./lib/dashboard/sc-console.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = resolve(__dirname, "..");
@@ -382,6 +393,93 @@ const server = createServer(async (req, res) => {
         });
       });
       return sendJson(res, result.ok ? 200 : 500, result);
+    }
+
+    // --- Sleep Classics operating console ---
+    if (path === "/api/engines" && method === "GET") {
+      return sendJson(res, 200, await getEngines(workspaceRoot));
+    }
+
+    if (path === "/api/engines/select" && method === "POST") {
+      const body = await readBody(req);
+      const result = selectEngine({
+        engineId: String(body.engineId || ""),
+        scope: body.scope === "session" ? "session" : "global",
+        workspaceRoot
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/recommend" && (method === "POST" || method === "GET")) {
+      const body = method === "POST" ? await readBody(req) : {};
+      return sendJson(res, 200, recommendBooks(workspaceRoot, body));
+    }
+
+    if (path === "/api/actions/sc/script" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const result = startScript({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 90,
+        part: body.part || 0,
+        authorDeath: body.authorDeath ?? body["author-death"] ?? null,
+        firstPub: body.firstPub ?? body["first-pub"] ?? null,
+        engine: body.engine || null
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/tts-server" && method === "POST") {
+      const host = await loadHostConfig(workspaceRoot).catch(() => ({}));
+      const result = startTtsServer({ workspaceRoot, hostConfig: host });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/status" && method === "GET") {
+      const id = url.searchParams.get("id");
+      if (!id) return sendJson(res, 400, { ok: false, error: "id required" });
+      return sendJson(res, 200, getTask(id));
+    }
+
+    if (path === "/api/actions/sc/tasks" && method === "GET") {
+      return sendJson(res, 200, listTasks());
+    }
+
+    if (path === "/api/actions/sc/ambient" && method === "POST") {
+      return sendJson(res, 200, ambientPrompts());
+    }
+
+    if (path === "/api/actions/sc/tts" && method === "POST") {
+      const body = await readBody(req);
+      const host = await loadHostConfig(workspaceRoot).catch(() => ({}));
+      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
+      if (!st.hasScript) {
+        return sendJson(res, 400, { ok: false, error: `대본 없음 — 먼저 대본 생성. (${st.scriptPath})` });
+      }
+      // Preflight Supertonic health
+      const baseUrl = host.supertonic?.baseUrl || "http://127.0.0.1:3093";
+      let up = false;
+      try {
+        const r = await fetch(new URL("/health", baseUrl).toString(), { signal: AbortSignal.timeout(3000) });
+        up = r.ok;
+      } catch { up = false; }
+      if (!up) {
+        return sendJson(res, 400, { ok: false, error: "Supertonic 서버 응답 없음 — ▶ Supertonic 기동 먼저 실행하세요." });
+      }
+      return sendJson(res, 200, { ok: true, ready: true, note: "Supertonic 준비됨. 씬별 합성 스크립트 연결 예정(다음 단계).", scriptPath: st.scriptPath });
+    }
+
+    if (path === "/api/actions/sc/assemble" && method === "POST") {
+      const body = await readBody(req);
+      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
+      const missing = [];
+      if (!st.hasScript) missing.push("대본(script.txt)");
+      if (!st.hasAudio) missing.push("오디오(audio/)");
+      if (missing.length) {
+        return sendJson(res, 400, { ok: false, error: `선행 산출물 없음: ${missing.join(", ")}`, dir: st.dir });
+      }
+      return sendJson(res, 200, { ok: true, ready: true, note: "대본+오디오 준비됨. ffmpeg 조립 연결 예정(다음 단계).", dir: st.dir });
     }
 
     // static

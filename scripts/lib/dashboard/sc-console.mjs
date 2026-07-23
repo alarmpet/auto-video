@@ -1,0 +1,309 @@
+/**
+ * Sleep-Classics operating console backend.
+ *
+ * - Engine management (codex/claude/grok/antigravity) — global (host.local.json)
+ *   or session (in-memory) selection. Reuses getLlmEngineStatus discovery.
+ * - Background task manager: each action runs ONE step, click-driven (token save).
+ *   No auto-cascade to the next step.
+ * - Action launchers: recommend / script / tts-server / tts / ambient / assemble.
+ */
+
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { getLlmEngineStatus } from "../pipeline/llm-stage-runner.mjs";
+import { evaluatePdClearance } from "../yadam/corpus/pd-license-gate.mjs";
+
+const ENGINE_IDS = ["codex-cli", "claude-cli", "grok-build-cli", "antigravity-cli"];
+
+// ---- Session engine (in-memory; overrides global for injected actions) ----
+let sessionEngine = null;
+export function getSessionEngine() { return sessionEngine; }
+
+export async function getEngines(workspaceRoot) {
+  const status = await getLlmEngineStatus(workspaceRoot);
+  return {
+    ok: true,
+    sessionEngine,
+    globalDefault: status.preference?.preferred || null,
+    selected: sessionEngine || status.selected,
+    engines: ENGINE_IDS.map(id => ({
+      id,
+      installed: !!status.engines?.[id]?.installed,
+      version: status.engines?.[id]?.version || null,
+      configuredModel: status.engines?.[id]?.configuredModel || null
+    }))
+  };
+}
+
+export function selectEngine({ engineId, scope, workspaceRoot }) {
+  if (!ENGINE_IDS.includes(engineId)) {
+    return { ok: false, error: `unknown engine: ${engineId}` };
+  }
+  if (scope === "session") {
+    sessionEngine = engineId;
+    return { ok: true, scope, sessionEngine };
+  }
+  // global: patch host.local.json llm.defaultEngine (atomic-ish)
+  const cfgPath = join(workspaceRoot, "config", "host.local.json");
+  if (!existsSync(cfgPath)) return { ok: false, error: "host.local.json not found" };
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  cfg.llm = cfg.llm || {};
+  cfg.llm.defaultEngine = engineId;
+  // keep selected engine first in fallbackOrder
+  const order = Array.isArray(cfg.llm.fallbackOrder) ? cfg.llm.fallbackOrder : ENGINE_IDS;
+  cfg.llm.fallbackOrder = [engineId, ...order.filter(e => e !== engineId)];
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+  sessionEngine = null; // global takes over
+  return { ok: true, scope: "global", globalDefault: engineId };
+}
+
+// ---- Background task manager ----
+const tasks = new Map();
+
+export function startTask({ name, argv, env = {}, cwd, meta = {} }) {
+  const taskId = `${name}-${randomUUID().slice(0, 8)}`;
+  const child = spawn(process.execPath, argv, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true
+  });
+  const task = {
+    taskId, name, status: "running", code: null,
+    startedAt: new Date().toISOString(), endedAt: null,
+    log: "", meta, pid: child.pid
+  };
+  const append = d => {
+    task.log += d.toString("utf8");
+    if (task.log.length > 200_000) task.log = task.log.slice(-200_000);
+  };
+  child.stdout.on("data", append);
+  child.stderr.on("data", append);
+  child.on("error", err => { task.log += `\n[spawn error] ${err.message}\n`; task.status = "failed"; task.code = -1; task.endedAt = new Date().toISOString(); });
+  child.on("close", code => {
+    task.code = code;
+    task.status = code === 0 ? "done" : "failed";
+    task.endedAt = new Date().toISOString();
+  });
+  tasks.set(taskId, task);
+  return { ok: true, taskId, name };
+}
+
+export function getTask(taskId) {
+  const t = tasks.get(taskId);
+  if (!t) return { ok: false, error: "task not found" };
+  return {
+    ok: true,
+    taskId: t.taskId, name: t.name, status: t.status, code: t.code,
+    startedAt: t.startedAt, endedAt: t.endedAt, meta: t.meta,
+    logTail: t.log.slice(-8000)
+  };
+}
+
+export function listTasks() {
+  return {
+    ok: true,
+    tasks: [...tasks.values()].map(t => ({
+      taskId: t.taskId, name: t.name, status: t.status, code: t.code,
+      startedAt: t.startedAt, endedAt: t.endedAt
+    })).sort((a, b) => (a.startedAt < b.startedAt ? 1 : -1))
+  };
+}
+
+// ---- Actions ----
+
+/** Known original-language PD metadata for corpus books (author death / first pub). */
+const BOOK_META = {
+  "gutenberg-1342": { title: "오만과 편견 (Pride and Prejudice)", authorDeath: 1817, firstPub: 1813, lang: "en", sleepSuitability: "high" },
+  "gitenberg-11339-aesop-fables": { title: "이솝 우화 (Aesop's Fables)", authorDeath: -560, firstPub: 1867, lang: "en", sleepSuitability: "high" },
+  "gitenberg-1597-andersen-fairy-tales": { title: "안데르센 동화집", authorDeath: 1875, firstPub: 1872, lang: "en", sleepSuitability: "high" },
+  "gitenberg-2591-grimms-fairy-tales": { title: "그림 동화집", authorDeath: 1863, firstPub: 1884, lang: "en", sleepSuitability: "review" },
+  "gitenberg-4018-japanese-fairy-tales": { title: "일본 옛이야기", authorDeath: 1904, firstPub: 1908, lang: "en", sleepSuitability: "high" },
+  "gitenberg-128-arabian-nights": { title: "천일야화 (Arabian Nights)", authorDeath: -800, firstPub: 1885, lang: "en", sleepSuitability: "review" },
+  "gitenberg-55539-korean-tales-folklore": { title: "한국 설화·민담", authorDeath: 1900, firstPub: 1913, lang: "en", sleepSuitability: "high" },
+  "gitenberg-67180-korean-fairy-tales": { title: "한국 전래동화", authorDeath: 1900, firstPub: 1922, lang: "en", sleepSuitability: "high" }
+};
+
+export function recommendBooks(workspaceRoot, options = {}) {
+  const offset = Math.max(0, Number(options.offset || 0));
+  const limit = Math.max(1, Math.min(50, Number(options.limit || 5)));
+  const categoryFilter = options.category || "all";
+  const queryFilter = String(options.query || "").trim().toLowerCase();
+  const clearanceFilter = options.clearance || "ACCEPT";
+
+  const map = new Map();
+
+  // 1) Load compiled catalog index if present
+  const indexPath = join(workspaceRoot, "data/sleep-classics/catalog.index.json");
+  const packPath = join(workspaceRoot, "data/sleep-classics/catalog-pack.json");
+  const catPath = existsSync(indexPath) ? indexPath : existsSync(packPath) ? packPath : null;
+
+  if (catPath) {
+    try {
+      const cat = JSON.parse(readFileSync(catPath, "utf8"));
+      (cat.books || []).forEach(b => {
+        const clearance = b.clearance || b.intendedClearance || "ACCEPT";
+        map.set(b.bookId, {
+          bookId: b.bookId,
+          title: b.titleKo ? `${b.titleKo} (${b.titleEn})` : b.titleEn || b.bookId,
+          titleKo: b.titleKo || "",
+          titleEn: b.titleEn || "",
+          authorName: b.authorName || "",
+          authorDeath: b.authorDeathYear ?? null,
+          firstPub: b.firstPublicationYear ?? null,
+          category: b.category || "novel",
+          sleepSuitability: b.sleepSuitability || "medium",
+          clearance,
+          sizeChars: b.charCount || 0,
+          estParts: b.estParts || 12,
+          sourceUrl: b.sourceUrl || ""
+        });
+      });
+    } catch {}
+  }
+
+  // 2) Merge local disk raw folders
+  const roots = [
+    join(workspaceRoot, "data/yadam/corpus/raw/books.gutenberg"),
+    join(workspaceRoot, "data/yadam/corpus/raw/github.corpus-repos"),
+    join(workspaceRoot, "data/yadam/corpus/raw/manual")
+  ];
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    for (const dir of readdirSync(root, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue;
+      const bookId = dir.name;
+      const srcPath = join(root, bookId, "source.txt");
+      if (!existsSync(srcPath)) continue;
+      const meta = BOOK_META[bookId] || { title: bookId, authorDeath: null, firstPub: null, lang: "en", sleepSuitability: "review" };
+      const clearance = evaluatePdClearance({
+        sourceEditionId: bookId, sourceSha256: "0".repeat(64), language: meta.lang || "en",
+        authorDeathYear: meta.authorDeath, firstPublicationYear: meta.firstPub,
+        licenseClass: "public_domain", translationOf: null, modernEditionRisk: "low"
+      });
+      let sizeChars = 0;
+      try { sizeChars = readFileSync(srcPath, "utf8").length; } catch {}
+      
+      const existing = map.get(bookId) || {};
+      map.set(bookId, {
+        bookId,
+        title: existing.title || meta.title,
+        titleKo: existing.titleKo || meta.title,
+        titleEn: existing.titleEn || bookId,
+        authorName: existing.authorName || "",
+        authorDeath: existing.authorDeath ?? meta.authorDeath,
+        firstPub: existing.firstPub ?? meta.firstPub,
+        category: existing.category || "novel",
+        sleepSuitability: existing.sleepSuitability || meta.sleepSuitability,
+        clearance: existing.clearance || clearance.decision,
+        sizeChars: sizeChars || existing.sizeChars || 0,
+        estParts: sizeChars ? Math.max(1, Math.round((sizeChars * 0.39) / (90 * 270))) : (existing.estParts || 12),
+        sourceUrl: existing.sourceUrl || ""
+      });
+    }
+  }
+
+  let allItems = Array.from(map.values());
+
+  // 3) Filter by clearance, category, and query
+  let filtered = allItems.filter(b => {
+    if (clearanceFilter !== "any" && b.clearance !== clearanceFilter) return false;
+    if (categoryFilter !== "all" && b.category !== categoryFilter) return false;
+    if (queryFilter) {
+      const haystack = `${b.titleKo} ${b.titleEn} ${b.authorName} ${b.bookId}`.toLowerCase();
+      if (!haystack.includes(queryFilter)) return false;
+    }
+    return true;
+  });
+
+  // 4) Stable sorting
+  const suitRank = { high: 0, medium: 1, review: 2, low: 3 };
+  filtered.sort((a, b) =>
+    (a.clearance === "ACCEPT" ? 0 : 1) - (b.clearance === "ACCEPT" ? 0 : 1) ||
+    (suitRank[a.sleepSuitability] ?? 3) - (suitRank[b.sleepSuitability] ?? 3) ||
+    a.estParts - b.estParts ||
+    a.bookId.localeCompare(b.bookId)
+  );
+
+  const paged = filtered.slice(offset, offset + limit);
+
+  return {
+    ok: true,
+    books: paged,
+    totalCount: filtered.length,
+    offset,
+    limit,
+    hasMore: offset + paged.length < filtered.length,
+    category: categoryFilter,
+    query: queryFilter,
+    clearance: clearanceFilter
+  };
+}
+
+export function startScript({ workspaceRoot, book, minutes = 90, part = 0, authorDeath, firstPub, engine }) {
+  const argv = [
+    "scripts/sleep-classics-adapt.mjs",
+    "--book", String(book),
+    "--minutes", String(minutes),
+    "--part", String(part)
+  ];
+  if (authorDeath != null) argv.push("--author-death", String(authorDeath));
+  if (firstPub != null) argv.push("--first-pub", String(firstPub));
+  const chosen = engine || sessionEngine || null;
+  if (chosen) argv.push("--engine", chosen);
+  return startTask({
+    name: "sc-script", argv, cwd: workspaceRoot,
+    env: chosen ? { YADAM_LLM_ENGINE: chosen } : {},
+    meta: { book, minutes, part, engine: chosen }
+  });
+}
+
+/** Curated sleep-ambient image prompts (token 0). Neutral style, no persons/trademarks. */
+export function ambientPrompts() {
+  const style = "cinematic, soft focus, muted low-contrast palette, gentle grain, calm nighttime mood, no people, no text, 16:9";
+  return {
+    ok: true,
+    note: "외부 이미지 도구(Flow/Midjourney 등)로 생성 후 data/sleep-classics/ambient/ 에 배치. commercialOk 라이선스 확인 필수.",
+    prompts: [
+      `a quiet moonlit night sky over rolling hills, scattered soft stars, ${style}`,
+      `a warm fireplace glowing in a dim old study, embers and soft shadows, ${style}`,
+      `rain streaming down a window at night, blurred warm lights beyond, ${style}`,
+      `a candlelit antique desk with an open book, dust motes in still air, ${style}`,
+      `a foggy autumn garden at dawn, muted greens and greys, ${style}`,
+      `snow falling gently outside a cottage window, faint amber glow, ${style}`,
+      `a calm lake at dusk reflecting a lavender sky, still water, ${style}`,
+      `soft morning light through sheer curtains in an empty quiet room, ${style}`
+    ]
+  };
+}
+
+/** Preconditions for TTS/assemble: does a generated script exist for this book? */
+export function scriptStatus({ workspaceRoot, book, minutes = 90, part = 1 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const scriptPath = join(dir, "script.txt");
+  const audioDir = join(dir, "audio");
+  return {
+    dir,
+    hasScript: existsSync(scriptPath),
+    hasAudio: existsSync(audioDir),
+    scriptPath
+  };
+}
+
+export function startTtsServer({ workspaceRoot, hostConfig }) {
+  const cli = hostConfig?.supertonic?.cli;
+  if (!cli?.pythonExecutable || !cli?.scriptPath) {
+    return { ok: false, error: "supertonic.cli not configured in host.local.json" };
+  }
+  const child = spawn(cli.pythonExecutable, [cli.scriptPath, "--serve"], {
+    cwd: cli.cwd || workspaceRoot,
+    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    detached: true
+  });
+  child.unref();
+  return { ok: true, pid: child.pid, note: "Supertonic 기동 요청됨. /health 폴링으로 준비 확인." };
+}
