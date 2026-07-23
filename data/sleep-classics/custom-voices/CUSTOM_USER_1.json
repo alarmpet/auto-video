@@ -1,0 +1,11 @@
+{
+  "voiceId": "CUSTOM_USER_1",
+  "gender": "custom",
+  "titleKo": "🎙️ 내 목소리 낭독 성우 (사용자 녹음)",
+  "titleEn": "CUSTOM_USER_1 - User Recorded Voice",
+  "description": "사용자가 직접 녹음한 마이 보이스 수면 낭독 성우 (12.8초 녹음 기반)",
+  "bestFor": ["novel", "classic", "essay", "fairy_tale"],
+  "sourceWav": "data/sleep-classics/custom-voices/CUSTOM_USER_1.wav",
+  "durationSec": 12.8,
+  "createdAt": "2026-07-23T21:43:30.000Z"
+}

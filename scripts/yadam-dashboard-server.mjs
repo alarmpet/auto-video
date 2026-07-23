@@ -426,8 +426,9 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/actions/sc/voice-sample" && method === "GET") {
       const voiceId = url.searchParams.get("voice");
-      if (!voiceId || !VOICE_WHITELIST.includes(voiceId)) {
-        return sendJson(res, 400, { ok: false, error: `Valid voice query required (${VOICE_WHITELIST.join(", ")})` });
+      const isCustomId = voiceId && voiceId.startsWith("CUSTOM_USER_");
+      if (!voiceId || (!VOICE_WHITELIST.includes(voiceId) && !isCustomId)) {
+        return sendJson(res, 400, { ok: false, error: `Valid voice query required.` });
       }
       try {
         const samplePath = resolveSamplePath({ workspaceRoot, voiceId });

@@ -5,7 +5,7 @@
  * tailored for sleep audiobooks with sleep preset alignment (speed: 0.9, step: 8).
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const VOICE_WHITELIST = Object.freeze([
@@ -132,9 +132,39 @@ export const SAMPLE_TEXT_KO = "조용한 밤하늘 아래, 나뭇잎이 바람�
 
 const SUPERTONIC_ENGINE_SAMPLE_DIR = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\public\\voice-samples";
 
+export function loadCustomVoiceDefinitions(workspaceRoot) {
+  const root = workspaceRoot || process.cwd();
+  const customDir = join(root, "data/sleep-classics/custom-voices");
+  if (!existsSync(customDir)) return [];
+  try {
+    const files = readdirSync(customDir).filter(f => f.endsWith(".json"));
+    return files.map(f => {
+      try {
+        const content = JSON.parse(readFileSync(join(customDir, f), "utf8"));
+        if (content?.voiceId) {
+          return {
+            voiceId: content.voiceId,
+            gender: content.gender || "custom",
+            titleKo: content.titleKo || `${content.voiceId} - 사용자 목소리`,
+            titleEn: content.titleEn || content.voiceId,
+            description: content.description || "사용자가 수동 등록한 마이 보이스 낭독 성우",
+            bestFor: content.bestFor || ["novel", "classic"],
+            isCustom: true
+          };
+        }
+      } catch {}
+      return null;
+    }).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export function resolveSamplePath({ workspaceRoot, voiceId }) {
-  if (!VOICE_WHITELIST.includes(voiceId)) {
-    throw new Error(`Invalid voiceId: ${voiceId}. Must be one of ${VOICE_WHITELIST.join(", ")}`);
+  const customDefs = loadCustomVoiceDefinitions(workspaceRoot);
+  const isCustom = customDefs.some(c => c.voiceId === voiceId);
+  if (!VOICE_WHITELIST.includes(voiceId) && !isCustom) {
+    throw new Error(`Invalid voiceId: ${voiceId}.`);
   }
   const customPath = join(workspaceRoot, `data/sleep-classics/samples/${voiceId}_s0.9_ts8.wav`);
   if (existsSync(customPath)) return customPath;
@@ -152,18 +182,22 @@ export function resolveSamplePath({ workspaceRoot, voiceId }) {
 export function getVoiceCatalog({ workspaceRoot }) {
   let selectedVoice = "M1";
 
+  const customDefs = loadCustomVoiceDefinitions(workspaceRoot);
+  const customIds = customDefs.map(c => c.voiceId);
+
   // Read host.local.json if present
   const hostPath = join(workspaceRoot, "config/host.local.json");
   if (existsSync(hostPath)) {
     try {
       const cfg = JSON.parse(readFileSync(hostPath, "utf8"));
-      if (cfg?.sleepClassics?.tts?.voice && VOICE_WHITELIST.includes(cfg.sleepClassics.tts.voice)) {
-        selectedVoice = cfg.sleepClassics.tts.voice;
+      const saved = cfg?.sleepClassics?.tts?.voice;
+      if (saved && (VOICE_WHITELIST.includes(saved) || customIds.includes(saved))) {
+        selectedVoice = saved;
       }
     } catch {}
   }
 
-  const voices = VOICE_WHITELIST.map(id => {
+  const builtinVoices = VOICE_WHITELIST.map(id => {
     const meta = VOICE_DEFINITIONS[id];
     const samplePath = resolveSamplePath({ workspaceRoot, voiceId: id });
     return {
@@ -174,15 +208,28 @@ export function getVoiceCatalog({ workspaceRoot }) {
     };
   });
 
+  const customVoices = customDefs.map(meta => {
+    const samplePath = resolveSamplePath({ workspaceRoot, voiceId: meta.voiceId });
+    return {
+      ...meta,
+      samplePath,
+      hasSample: existsSync(samplePath),
+      isSelected: meta.voiceId === selectedVoice
+    };
+  });
+
   return {
     ok: true,
     selectedVoice,
-    voices
+    voices: [...builtinVoices, ...customVoices]
   };
 }
 
 export function selectVoiceNarrator({ workspaceRoot, voiceId, scope = "global" }) {
-  if (!VOICE_WHITELIST.includes(voiceId)) {
+  const customDefs = loadCustomVoiceDefinitions(workspaceRoot);
+  const isCustom = customDefs.some(c => c.voiceId === voiceId);
+
+  if (!VOICE_WHITELIST.includes(voiceId) && !isCustom) {
     return { ok: false, error: `Invalid voiceId: ${voiceId}` };
   }
 

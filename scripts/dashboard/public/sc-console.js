@@ -214,17 +214,21 @@ async function loadVoices() {
 
   const maleBox = $("scMaleVoiceList");
   const femaleBox = $("scFemaleVoiceList");
+  const customBox = $("scCustomVoiceBox");
+  const customList = $("scCustomVoiceList");
   if (!maleBox || !femaleBox) return;
 
   maleBox.innerHTML = "";
   femaleBox.innerHTML = "";
+  if (customList) customList.innerHTML = "";
+  let hasCustom = false;
 
   for (const v of data.voices) {
     const card = document.createElement("div");
     const isSel = v.voiceId === data.selectedVoice;
     card.style.cssText = `padding:8px;border:1px solid ${isSel ? "#3fb950" : "#2a3550"};border-radius:6px;background:${isSel ? "rgba(63,185,80,0.08)" : "#161b22"};display:grid;gap:4px;`;
 
-    const titleColor = v.gender === "male" ? "#58a6ff" : "#f778ba";
+    const titleColor = v.isCustom ? "#e3b341" : (v.gender === "male" ? "#58a6ff" : "#f778ba");
     card.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <span style="font-weight:bold;font-size:12px;color:${titleColor};">${v.titleKo}</span>
@@ -257,8 +261,18 @@ async function loadVoices() {
       });
     }
 
-    if (v.gender === "male") maleBox.appendChild(card);
-    else femaleBox.appendChild(card);
+    if (v.isCustom) {
+      if (customList) customList.appendChild(card);
+      hasCustom = true;
+    } else if (v.gender === "male") {
+      maleBox.appendChild(card);
+    } else {
+      femaleBox.appendChild(card);
+    }
+  }
+
+  if (customBox) {
+    customBox.style.display = hasCustom ? "block" : "none";
   }
 }
 

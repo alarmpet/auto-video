@@ -102,21 +102,28 @@
       </div>
     </div>
 
-    <!-- 🎤 성우 오디션 패널 (10보이스 10초 샘플 청취 및 선택) -->
+    <!-- 🎤 성우 오디션 패널 (14보이스 + 내 목소리 10초 샘플 청취 및 선택) -->
     <div class="card wide" style="margin-top:12px;">
       <div style="display:flex;align-items:center;justify-space-between;">
-        <h3 style="margin:0;">🎤 오디오북 성우 선택 & 10초 샘플 청취 (Supertonic 10 Voices)</h3>
+        <h3 style="margin:0;">🎤 오디오북 성우 선택 & 10초 샘플 청취 (Supertonic Voices)</h3>
         <span class="muted" style="font-size:11px;">수면 프리셋 (속도 0.9 · 8-Step) 샘플</span>
       </div>
+
+      <!-- 🎙️ 사용자 커스텀 성우 (My Voice) -->
+      <div id="scCustomVoiceBox" style="margin-top:10px;padding:8px;background:rgba(56,139,253,0.1);border:1px solid #1f6beb;border-radius:6px;display:none;">
+        <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">🎙️ 내 목소리 낭독 성우 (User Voice)</h4>
+        <div id="scCustomVoiceList" style="display:grid;gap:6px;"></div>
+      </div>
+
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;">
-        <!-- 남성 성우 5선 (M1~M5) -->
+        <!-- 남성 성우 (M1~M7) -->
         <div>
-          <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">남성 성우 5선 (Male Narrators)</h4>
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">남성 성우 7선 (Male Narrators)</h4>
           <div id="scMaleVoiceList" style="display:grid;gap:6px;"></div>
         </div>
-        <!-- 여성 성우 5선 (F1~F5) -->
+        <!-- 여성 성우 (F1~F7) -->
         <div>
-          <h4 style="margin:0 0 6px 0;font-size:13px;color:#f778ba;">여성 성우 5선 (Female Narrators)</h4>
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#f778ba;">여성 성우 7선 (Female Narrators)</h4>
           <div id="scFemaleVoiceList" style="display:grid;gap:6px;"></div>
         </div>
       </div>
