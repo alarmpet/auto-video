@@ -28,6 +28,8 @@ import { buildChapterMap } from "./lib/yadam/corpus/chapterizer.mjs";
 import { runAdaptationQa } from "./lib/yadam/corpus/adaptation-qa.mjs";
 import { discoverLlmEngines, resolveLlmEnginePreference } from "./lib/providers/llm-engines.mjs";
 import { callEngineJson } from "./lib/providers/subscription-call.mjs";
+import { ingestGutenbergBook } from "./lib/yadam/corpus/ingest-gutenberg.mjs";
+import { readFileSync } from "node:fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -72,7 +74,7 @@ async function resolveEngine(hostConfig, requested) {
   throw new Error(`no usable engine among: ${order.join(", ")}`);
 }
 
-async function resolveBookSource(bookId) {
+export async function resolveBookSource(bookId) {
   const bases = [
     join(ROOT, "data/yadam/corpus/raw/books.gutenberg", bookId, "source.txt"),
     join(ROOT, "data/yadam/corpus/raw/github.corpus-repos", bookId, "source.txt"),
@@ -81,13 +83,49 @@ async function resolveBookSource(bookId) {
     join(ROOT, "data/yadam/corpus/raw/wikisource.ko", bookId, "source.txt"),
     join(ROOT, "data/yadam/corpus/raw/wikisource.en", bookId, "source.txt")
   ];
-  for (const p of bases) {
-    if (existsSync(p)) {
-      const evidencePath = join(dirname(p), "license_evidence.json");
-      const evidence = existsSync(evidencePath) ? JSON.parse(await readFile(evidencePath, "utf8")) : {};
-      return { text: await readFile(p, "utf8"), evidence, path: p };
+
+  let foundPath = bases.find(p => existsSync(p));
+
+  // If missing and is a Gutenberg book ID, trigger on-demand ingest
+  if (!foundPath && bookId.startsWith("gutenberg-")) {
+    const rawId = bookId.replace(/^gutenberg-/, "");
+    try {
+      console.log(`[resolveBookSource] On-demand fetching missing Gutenberg book ${bookId}…`);
+      await ingestGutenbergBook({ workspaceRoot: ROOT, gutenbergId: rawId });
+      foundPath = bases.find(p => existsSync(p));
+    } catch (err) {
+      console.warn(`[resolveBookSource] On-demand ingest failed for ${bookId}: ${err.message}`);
     }
   }
+
+  if (foundPath) {
+    const evidencePath = join(dirname(foundPath), "license_evidence.json");
+    const evidence = existsSync(evidencePath) ? JSON.parse(await readFile(evidencePath, "utf8")) : {};
+
+    // Auto-fallback missing PD fields from catalog index/pack
+    if (evidence.authorDeathYear == null || evidence.firstPublicationYear == null) {
+      const catalogPaths = [
+        join(ROOT, "data/sleep-classics/catalog.index.json"),
+        join(ROOT, "data/sleep-classics/catalog-pack.json")
+      ];
+      for (const cp of catalogPaths) {
+        if (existsSync(cp)) {
+          try {
+            const cat = JSON.parse(readFileSync(cp, "utf8"));
+            const bookMeta = (cat.books || []).find(b => b.bookId === bookId);
+            if (bookMeta) {
+              if (evidence.authorDeathYear == null && bookMeta.authorDeathYear != null) evidence.authorDeathYear = bookMeta.authorDeathYear;
+              if (evidence.firstPublicationYear == null && bookMeta.firstPublicationYear != null) evidence.firstPublicationYear = bookMeta.firstPublicationYear;
+              if (!evidence.language && bookMeta.language) evidence.language = bookMeta.language;
+            }
+          } catch {}
+        }
+      }
+    }
+
+    return { text: await readFile(foundPath, "utf8"), evidence, path: foundPath };
+  }
+
   throw new Error(`book source not found for ${bookId}`);
 }
 
@@ -119,8 +157,8 @@ async function main() {
     sourceSha256: (evidence.sha256 && /^[a-f0-9]{64}$/.test(evidence.sha256)) ? evidence.sha256 : "0".repeat(64),
     sourceUrl: evidence.sourceUrl || null,
     language: evidence.language || "en",
-    authorDeathYear: args["author-death"] ? Number(args["author-death"]) : null,
-    firstPublicationYear: args["first-pub"] ? Number(args["first-pub"]) : null,
+    authorDeathYear: args["author-death"] ? Number(args["author-death"]) : (evidence.authorDeathYear ?? null),
+    firstPublicationYear: args["first-pub"] ? Number(args["first-pub"]) : (evidence.firstPublicationYear ?? null),
     licenseClass: evidence.licenseClass || "public_domain",
     translationOf: null,
     modernEditionRisk: "low"
