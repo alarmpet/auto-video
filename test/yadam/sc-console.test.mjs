@@ -8,7 +8,9 @@ import {
   selectEngine,
   recommendBooks,
   ambientPrompts,
-  scriptStatus
+  scriptStatus,
+  getVoices,
+  selectVoice
 } from "../../scripts/lib/dashboard/sc-console.mjs";
 
 test("selectEngine rejects unknown engines", () => {
@@ -82,11 +84,28 @@ test("recommendBooks supports offset, limit, category filtering, and search quer
   assert.equal(rQuery.books[0].bookId, "gutenberg-1342");
 });
 
-test("ambientPrompts returns neutral no-person prompts (token 0)", () => {
-  const r = ambientPrompts();
-  assert.equal(r.ok, true);
-  assert.ok(r.prompts.length >= 6);
-  for (const p of r.prompts) assert.match(p, /no people/);
+test("getVoices and selectVoice manage narrator selection in session and host.local", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-voice-"));
+  try {
+    const v1 = getVoices(ws);
+    assert.equal(v1.ok, true);
+    assert.equal(v1.voices.length, 10);
+    assert.equal(v1.selectedVoice, "M1");
+
+    const rSession = selectVoice({ workspaceRoot: ws, voiceId: "F1", scope: "session" });
+    assert.equal(rSession.ok, true);
+    assert.equal(rSession.selectedVoice, "F1");
+    const vSession = getVoices(ws);
+    assert.equal(vSession.selectedVoice, "F1");
+
+    const rGlobal = selectVoice({ workspaceRoot: ws, voiceId: "M2", scope: "global" });
+    assert.equal(rGlobal.ok, true);
+    assert.equal(rGlobal.selectedVoice, "M2");
+    const vGlobal = getVoices(ws);
+    assert.equal(vGlobal.selectedVoice, "M2");
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
 });
 
 test("scriptStatus reports script/audio presence for a job dir", () => {

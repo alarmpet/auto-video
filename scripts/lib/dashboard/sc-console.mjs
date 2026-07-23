@@ -14,12 +14,35 @@ import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getLlmEngineStatus } from "../pipeline/llm-stage-runner.mjs";
 import { evaluatePdClearance } from "../yadam/corpus/pd-license-gate.mjs";
+import { getVoiceCatalog, selectVoiceNarrator } from "../yadam/voice-samples.mjs";
 
 const ENGINE_IDS = ["codex-cli", "claude-cli", "grok-build-cli", "antigravity-cli"];
 
-// ---- Session engine (in-memory; overrides global for injected actions) ----
+// ---- Session engine & voice (in-memory; overrides global) ----
 let sessionEngine = null;
 export function getSessionEngine() { return sessionEngine; }
+
+let sessionVoice = null;
+export function getSessionVoice() { return sessionVoice; }
+
+export function getVoices(workspaceRoot) {
+  const cat = getVoiceCatalog({ workspaceRoot });
+  if (sessionVoice) {
+    cat.selectedVoice = sessionVoice;
+    cat.voices.forEach(v => { v.isSelected = (v.voiceId === sessionVoice); });
+  }
+  return cat;
+}
+
+export function selectVoice({ workspaceRoot, voiceId, scope = "global" }) {
+  if (scope === "session") {
+    sessionVoice = voiceId;
+    return { ok: true, selectedVoice: voiceId, scope: "session" };
+  }
+  const r = selectVoiceNarrator({ workspaceRoot, voiceId, scope: "global" });
+  if (r.ok) sessionVoice = null;
+  return r;
+}
 
 export async function getEngines(workspaceRoot) {
   const status = await getLlmEngineStatus(workspaceRoot);

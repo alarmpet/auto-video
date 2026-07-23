@@ -32,8 +32,11 @@ import {
   ambientPrompts,
   scriptStatus,
   getTask,
-  listTasks
+  listTasks,
+  getVoices,
+  selectVoice
 } from "./lib/dashboard/sc-console.mjs";
+import { resolveSamplePath, VOICE_WHITELIST } from "./lib/yadam/voice-samples.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const workspaceRoot = resolve(__dirname, "..");
@@ -408,6 +411,34 @@ const server = createServer(async (req, res) => {
         workspaceRoot
       });
       return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/voices" && method === "GET") {
+      return sendJson(res, 200, getVoices(workspaceRoot));
+    }
+
+    if (path === "/api/actions/sc/select-voice" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.voiceId) return sendJson(res, 400, { ok: false, error: "voiceId required" });
+      const result = selectVoice({ workspaceRoot, voiceId: body.voiceId, scope: body.scope || "global" });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/voice-sample" && method === "GET") {
+      const voiceId = url.searchParams.get("voice");
+      if (!voiceId || !VOICE_WHITELIST.includes(voiceId)) {
+        return sendJson(res, 400, { ok: false, error: `Valid voice query required (${VOICE_WHITELIST.join(", ")})` });
+      }
+      try {
+        const samplePath = resolveSamplePath({ workspaceRoot, voiceId });
+        assertRealPathWithin(samplePath, workspaceRoot);
+        if (!existsSync(samplePath)) {
+          return sendJson(res, 404, { ok: false, error: `Sample WAV file for ${voiceId} not generated yet.`, voiceId });
+        }
+        return serveFile(res, samplePath, "audio/wav");
+      } catch (err) {
+        return sendJson(res, 403, { ok: false, error: err.message });
+      }
     }
 
     if (path === "/api/actions/sc/recommend" && (method === "POST" || method === "GET")) {
