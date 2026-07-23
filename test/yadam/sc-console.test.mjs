@@ -89,7 +89,7 @@ test("getVoices and selectVoice manage narrator selection in session and host.lo
   try {
     const v1 = getVoices(ws);
     assert.equal(v1.ok, true);
-    assert.equal(v1.voices.length, 10);
+    assert.equal(v1.voices.length, 14);
     assert.equal(v1.selectedVoice, "M1");
 
     const rSession = selectVoice({ workspaceRoot: ws, voiceId: "F1", scope: "session" });

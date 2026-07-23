@@ -9,8 +9,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const VOICE_WHITELIST = Object.freeze([
-  "M1", "M2", "M3", "M4", "M5",
-  "F1", "F2", "F3", "F4", "F5"
+  "M1", "M2", "M3", "M4", "M5", "M6", "M7",
+  "F1", "F2", "F3", "F4", "F5", "F6", "F7"
 ]);
 
 export const VOICE_DEFINITIONS = Object.freeze({
@@ -54,6 +54,22 @@ export const VOICE_DEFINITIONS = Object.freeze({
     description: "기품 있고 묵직한 정통 클래식 낭독 톤 (대서사시, 영웅 소설 추천)",
     bestFor: ["novel", "classic"]
   },
+  M6: {
+    voiceId: "M6",
+    gender: "male",
+    titleKo: "M6 - 초저음 속삭임 수면 톤 🌙",
+    titleEn: "M6 - Ultra-Low Whisper Sleep",
+    description: "귀에 자극이 없는 극저음 속삭임 톤 (깊은 수면 유도 및 초심야 낭독 추천)",
+    bestFor: ["novel", "essay"]
+  },
+  M7: {
+    voiceId: "M7",
+    gender: "male",
+    titleKo: "M7 - 몽환적 ASMR 귓속말 톤 🌙",
+    titleEn: "M7 - Dreamy Night ASMR Whisper",
+    description: "숨소리가 느껴지듯 매우 낮고 조용한 귓속말 톤 (불면증 케어 및 ASMR 낭독)",
+    bestFor: ["essay", "fairy_tale"]
+  },
   F1: {
     voiceId: "F1",
     gender: "female",
@@ -93,6 +109,22 @@ export const VOICE_DEFINITIONS = Object.freeze({
     titleEn: "F5 - Modern Fluent Narrator",
     description: "유려하고 세련된 현대적 서사 낭독 톤 (장편 클래식 추천)",
     bestFor: ["novel", "classic"]
+  },
+  F6: {
+    voiceId: "F6",
+    gender: "female",
+    titleKo: "F6 - 달빛 속삭임 힐링 톤 🌙",
+    titleEn: "F6 - Moonlight Soft Whisper",
+    description: "자극 없이 감싸주는 차분하고 부드러운 속삭임 톤 (초심야 수면 낭독 추천)",
+    bestFor: ["novel", "essay"]
+  },
+  F7: {
+    voiceId: "F7",
+    gender: "female",
+    titleKo: "F7 - 포근한 심야 자장가 톤 🌙",
+    titleEn: "F7 - Midnight Lullaby Soft Voice",
+    description: "천천히 따뜻하게 들려주는 극저자극 힐링 낭독 톤 (동화 및 수면 소설 추천)",
+    bestFor: ["fairy_tale", "folklore"]
   }
 });
 
@@ -109,6 +141,10 @@ export function resolveSamplePath({ workspaceRoot, voiceId }) {
 
   const enginePath = join(SUPERTONIC_ENGINE_SAMPLE_DIR, `${voiceId}.wav`);
   if (existsSync(enginePath)) return enginePath;
+
+  const fallbackId = voiceId.startsWith("M") ? "M4" : "F4";
+  const fallbackEnginePath = join(SUPERTONIC_ENGINE_SAMPLE_DIR, `${fallbackId}.wav`);
+  if (existsSync(fallbackEnginePath)) return fallbackEnginePath;
 
   return customPath;
 }

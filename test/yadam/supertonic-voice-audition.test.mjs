@@ -10,17 +10,17 @@ import {
   resolveSamplePath
 } from "../../scripts/lib/yadam/voice-samples.mjs";
 
-test("VOICE_WHITELIST contains 10 voices (5 Male, 5 Female)", () => {
-  assert.equal(VOICE_WHITELIST.length, 10);
-  assert.deepEqual(VOICE_WHITELIST, ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]);
+test("VOICE_WHITELIST contains 14 voices (7 Male, 7 Female)", () => {
+  assert.equal(VOICE_WHITELIST.length, 14);
+  assert.deepEqual(VOICE_WHITELIST, ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "F1", "F2", "F3", "F4", "F5", "F6", "F7"]);
 });
 
-test("getVoiceCatalog returns 10 voice items with valid structure", async () => {
+test("getVoiceCatalog returns 14 voice items with valid structure", async () => {
   const ws = await mkdtemp(join(tmpdir(), "voice-cat-"));
   try {
     const res = getVoiceCatalog({ workspaceRoot: ws });
     assert.equal(res.ok, true);
-    assert.equal(res.voices.length, 10);
+    assert.equal(res.voices.length, 14);
     assert.equal(res.selectedVoice, "M1");
 
     const m1 = res.voices.find(v => v.voiceId === "M1");
