@@ -176,7 +176,11 @@ async function refresh() {
   bootstrap = await api("/api/bootstrap");
   renderStatusBar();
   renderJobs();
-  if (selectedJobId) await selectJob(selectedJobId);
+  if (selectedJobId) {
+    await selectJob(selectedJobId);
+  } else if (bootstrap.jobs && bootstrap.jobs.length > 0) {
+    await selectJob(bootstrap.jobs[0].jobId);
+  }
   log("refreshed", { jobs: bootstrap.jobCount });
 }
 
@@ -186,19 +190,19 @@ async function selectJob(jobId) {
   detail = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
   $("#tabNav").classList.remove("hidden");
   renderDetail();
-  await loadInspectTarget("summary");
+  await loadInspectTarget("all");
 }
 
 let activeTab = "summary";
 
-async function loadInspectTarget(target) {
+async function loadInspectTarget(target = "all") {
   if (!selectedJobId) return;
   try {
     const res = await api(`/api/jobs/${encodeURIComponent(selectedJobId)}/inspect?target=${target}`);
-    if (target === "summary") renderTabSummary(res);
-    if (target === "script") renderTabScript(res);
-    if (target === "characters") renderTabCharacters(res);
-    if (target === "scenes") renderTabScenes(res);
+    renderTabSummary(res);
+    renderTabScript(res);
+    renderTabCharacters(res);
+    renderTabScenes(res);
   } catch (err) {
     log("inspect error: " + err.message);
   }
