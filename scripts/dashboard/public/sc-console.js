@@ -1,0 +1,207 @@
+// Sleep Classics operating console (front-end).
+// Engine selection + click-driven per-step actions with progress polling.
+// No auto-cascade between steps (token saving).
+
+const $ = id => document.getElementById(id);
+const scLog = $("scLog");
+function log(msg) {
+  const ts = new Date().toLocaleTimeString();
+  scLog.textContent = `[${ts}] ${msg}\n` + scLog.textContent;
+}
+function setLog(text) { scLog.textContent = text; }
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  return res.json();
+}
+
+// ---- Engine bar ----
+async function loadEngines() {
+  const d = await api("/api/engines");
+  const sel = $("scEngine");
+  sel.innerHTML = "";
+  for (const e of d.engines) {
+    const opt = document.createElement("option");
+    opt.value = e.id;
+    opt.textContent = `${e.id}${e.installed ? "" : " (미설치)"}`;
+    opt.disabled = !e.installed;
+    if (e.id === d.selected) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  $("scEngineBadges").textContent = d.engines
+    .filter(e => e.installed)
+    .map(e => `${e.id.replace("-cli", "")} ${(e.version || "").split(" ")[0]}`)
+    .join(" · ");
+  log(`엔진: 현재=${d.selected} (전역 기본=${d.globalDefault})`);
+}
+
+$("scEngine").addEventListener("change", async () => {
+  const engineId = $("scEngine").value;
+  const scope = document.querySelector('input[name="scScope"]:checked').value;
+  const r = await api("/api/engines/select", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ engineId, scope })
+  });
+  if (r.ok) log(`엔진 선택: ${engineId} (${scope === "global" ? "전역 영속" : "세션"})`);
+  else log(`엔진 선택 실패: ${r.error}`);
+});
+
+// ---- 1) 도서 추천 ----
+let scRecOffset = 0;
+const scRecLimit = 5;
+
+async function fetchRecommendations() {
+  const category = $("scCategorySelect").value;
+  const query = $("scSearchInput").value.trim();
+  log(`도서 추천 불러오는 중… (페이지 ${Math.floor(scRecOffset / scRecLimit) + 1}, 카테고리=${category})`);
+  
+  const d = await api("/api/actions/sc/recommend", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offset: scRecOffset, limit: scRecLimit, category, query })
+  });
+
+  const box = $("scBookList");
+  box.innerHTML = "";
+  if (!d.books || d.books.length === 0) {
+    box.innerHTML = "<p class='muted' style='font-size:12px;padding:8px;'>조건에 일치하는 추천 도서가 없습니다.</p>";
+  } else {
+    for (const b of d.books) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #223;";
+      const okColor = b.clearance === "ACCEPT" ? "#3fb950" : b.clearance === "REVIEW" ? "#d29922" : "#f85149";
+      row.innerHTML = `<span style="color:${okColor};font-size:11px;">${b.clearance}</span>
+        <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${b.title}">${b.title}</span>
+        <span class="muted" style="font-size:11px;">~${b.estParts}부</span>`;
+      const btn = document.createElement("button");
+      btn.className = "secondary";
+      btn.textContent = "이 도서로";
+      btn.style.fontSize = "11px";
+      btn.style.padding = "2px 6px";
+      btn.disabled = b.clearance !== "ACCEPT";
+      btn.addEventListener("click", () => {
+        $("scBook").value = b.bookId;
+        if (b.authorDeath != null) $("scAuthorDeath").value = b.authorDeath;
+        if (b.firstPub != null) $("scFirstPub").value = b.firstPub;
+        log(`도서 선택: ${b.title} (${b.bookId})`);
+      });
+      row.appendChild(btn);
+      box.appendChild(row);
+    }
+  }
+
+  // Update Pagination Controls
+  const total = d.totalCount || 0;
+  const currentPage = Math.floor(scRecOffset / scRecLimit) + 1;
+  const totalPages = Math.max(1, Math.ceil(total / scRecLimit));
+  $("scPageInfo").textContent = `${currentPage} / ${totalPages} 페이지 (${total}권)`;
+  $("scPrevBtn").disabled = scRecOffset === 0;
+  $("scNextBtn").disabled = !d.hasMore;
+
+  log(`추천 ${d.books.length}권 표출 (총 ${total}권 중 ${scRecOffset + 1}~${scRecOffset + d.books.length}번째)`);
+}
+
+$("scBtnRecommend").addEventListener("click", () => {
+  scRecOffset = 0;
+  fetchRecommendations();
+});
+
+$("scCategorySelect").addEventListener("change", () => {
+  scRecOffset = 0;
+  fetchRecommendations();
+});
+
+$("scSearchInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") {
+    scRecOffset = 0;
+    fetchRecommendations();
+  }
+});
+
+$("scPrevBtn").addEventListener("click", () => {
+  if (scRecOffset >= scRecLimit) {
+    scRecOffset -= scRecLimit;
+    fetchRecommendations();
+  }
+});
+
+$("scNextBtn").addEventListener("click", () => {
+  scRecOffset += scRecLimit;
+  fetchRecommendations();
+});
+
+// ---- Task polling ----
+let pollTimer = null;
+function pollTask(taskId, label) {
+  if (pollTimer) clearInterval(pollTimer);
+  $("scTaskStatus").textContent = "running";
+  pollTimer = setInterval(async () => {
+    const t = await api(`/api/actions/sc/status?id=${encodeURIComponent(taskId)}`);
+    if (!t.ok) { clearInterval(pollTimer); return; }
+    setLog(`[${label}] ${t.status}\n\n${t.logTail}`);
+    $("scTaskStatus").textContent = t.status;
+    if (t.status !== "running") {
+      clearInterval(pollTimer);
+      log(`${label} ${t.status === "done" ? "완료 ✅" : "실패 ❌ (code " + t.code + ")"}`);
+    }
+  }, 2000);
+}
+
+// ---- 2) 대본 생성 ----
+$("scBtnScript").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  if (!book) { log("도서 ID를 입력하세요"); return; }
+  const body = {
+    book,
+    minutes: Number($("scMinutes").value || 90),
+    part: Math.max(0, Number($("scPart").value || 1) - 1),
+    authorDeath: $("scAuthorDeath").value ? Number($("scAuthorDeath").value) : null,
+    firstPub: $("scFirstPub").value ? Number($("scFirstPub").value) : null,
+    engine: $("scEngine").value
+  };
+  log(`대본 생성 시작: ${book} ${body.minutes}분 Part${body.part + 1} (엔진 ${body.engine})`);
+  const r = await api("/api/actions/sc/script", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  if (r.ok) pollTask(r.taskId, "대본 생성");
+  else log(`실패: ${r.error}`);
+});
+
+// ---- 3) 음성 ----
+$("scBtnTtsServer").addEventListener("click", async () => {
+  log("Supertonic 서버 기동 요청…");
+  const r = await api("/api/actions/sc/tts-server", { method: "POST" });
+  log(r.ok ? `Supertonic 기동됨 (pid ${r.pid}). /health 준비 대기.` : `실패: ${r.error}`);
+});
+$("scBtnTts").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  log("음성 합성 요청…");
+  const r = await api("/api/actions/sc/tts", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
+  });
+  if (r.taskId) pollTask(r.taskId, "음성 합성");
+  else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
+});
+
+// ---- 4/5) 앰비언트 / 조립 ----
+$("scBtnAmbient").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  const r = await api("/api/actions/sc/ambient", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
+  });
+  if (r.ok && r.prompts) {
+    setLog("[앰비언트 프롬프트]\n\n" + r.prompts.map((p, i) => `${i + 1}. ${p}`).join("\n"));
+    log(`앰비언트 프롬프트 ${r.prompts.length}개 (외부 도구로 생성 후 풀에 배치)`);
+  } else log(r.error || JSON.stringify(r));
+});
+$("scBtnAssemble").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  const r = await api("/api/actions/sc/assemble", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
+  });
+  if (r.taskId) pollTask(r.taskId, "영상 조립");
+  else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
+});
+
+loadEngines();

@@ -24,6 +24,89 @@
 
   <section class="status-bar" id="statusBar">로딩 중…</section>
 
+  <!-- ==== Sleep Classics 운영 콘솔 ==== -->
+  <section class="panel sc-panel" id="scPanel" style="margin:12px;padding:16px;border:1px solid #2a3550;border-radius:10px;">
+    <div class="panel-head" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <h2 style="margin:0;">🌙 Sleep Classics 콘솔</h2>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;">
+        <span class="muted">엔진</span>
+        <select id="scEngine" style="padding:4px 8px;"></select>
+        <label class="muted"><input type="radio" name="scScope" value="global" checked /> 전역</label>
+        <label class="muted"><input type="radio" name="scScope" value="session" /> 세션</label>
+        <span id="scEngineBadges" class="muted" style="font-size:12px;"></span>
+      </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
+      <!-- 1) 도서 추천 -->
+      <div class="card">
+        <h3>① 📚 도서 추천</h3>
+        <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+          <select id="scCategorySelect" style="padding:3px 6px;font-size:12px;flex:1;">
+            <option value="all">전체 (All)</option>
+            <option value="novel">고전 소설 (Novel)</option>
+            <option value="fairy_tale">동화 (Fairy Tale)</option>
+            <option value="folklore">민담/설화 (Folklore)</option>
+            <option value="philosophy">철학 (Philosophy)</option>
+            <option value="essay">수필/기타 (Essay)</option>
+          </select>
+          <input id="scSearchInput" placeholder="제목/저자 검색…" style="padding:3px 6px;font-size:12px;flex:1;" />
+          <button type="button" id="scBtnRecommend" class="secondary" style="padding:3px 8px;">검색</button>
+        </div>
+        <div id="scBookList" style="margin-top:4px;max-height:220px;overflow:auto;"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:4px;border-top:1px solid #223;">
+          <button type="button" id="scPrevBtn" class="secondary" style="padding:2px 8px;font-size:11px;" disabled>◀ 이전</button>
+          <span id="scPageInfo" class="muted" style="font-size:11px;">0 / 0 페이지</span>
+          <button type="button" id="scNextBtn" class="secondary" style="padding:2px 8px;font-size:11px;" disabled>다음 ▶</button>
+        </div>
+      </div>
+
+      <!-- 2) 대본 생성 -->
+      <div class="card">
+        <h3>② 📜 대본 생성</h3>
+        <div class="gate-form" style="display:grid;gap:6px;">
+          <label>도서 ID <input id="scBook" placeholder="gutenberg-1342" /></label>
+          <div style="display:flex;gap:6px;">
+            <label style="flex:1;">분량(분) <input id="scMinutes" value="90" /></label>
+            <label style="flex:1;">Part <input id="scPart" value="1" /></label>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <label style="flex:1;">저자사망 <input id="scAuthorDeath" placeholder="1817" /></label>
+            <label style="flex:1;">초판 <input id="scFirstPub" placeholder="1813" /></label>
+          </div>
+          <button type="button" id="scBtnScript">📜 대본 생성 실행</button>
+        </div>
+      </div>
+
+      <!-- 3) 음성 생성 -->
+      <div class="card">
+        <h3>③ 🔊 음성 생성</h3>
+        <div class="row-actions">
+          <button type="button" id="scBtnTtsServer" class="secondary">▶ Supertonic 기동</button>
+          <button type="button" id="scBtnTts" class="secondary">🔊 음성 합성</button>
+        </div>
+        <p class="muted" style="font-size:12px;">서버가 꺼져 있으면 먼저 기동. 토큰 0 (로컬 TTS).</p>
+      </div>
+
+      <!-- 4/5) 앰비언트 & 조립 -->
+      <div class="card">
+        <h3>④⑤ 🖼 앰비언트 / 🎬 조립</h3>
+        <div class="row-actions">
+          <button type="button" id="scBtnAmbient" class="secondary">🖼 앰비언트 프롬프트</button>
+          <button type="button" id="scBtnAssemble" class="secondary">🎬 영상 조립</button>
+        </div>
+        <p class="muted" style="font-size:12px;">이미지 생성은 외부 도구. 조립은 ffmpeg (토큰 0).</p>
+      </div>
+    </div>
+
+    <div class="card wide" style="margin-top:12px;">
+      <h3>진행 로그 <span id="scTaskStatus" class="badge"></span></h3>
+      <pre id="scLog" class="code" style="max-height:260px;overflow:auto;white-space:pre-wrap;">각 버튼을 눌러 단계를 실행하세요. 자동 연쇄 없음 (토큰 절약).</pre>
+    </div>
+  </section>
+
+  <script type="module" src="/sc-console.js"></script>
+
   <main class="layout">
     <aside class="panel jobs-panel">
       <div class="panel-head">
