@@ -277,6 +277,87 @@ async function loadVoices() {
   }
 }
 
+// ---- 6) 🚀 YouTube SEO & 마케팅 메타데이터 ----
+$("scBtnSeo").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  const minutes = parseInt($("scMinutes").value, 10) || 120;
+  const part = parseInt($("scPart").value, 10) || 1;
+
+  if (!book) {
+    alert("도서를 먼저 선택하거나 도서 ID를 입력하세요.");
+    return;
+  }
+
+  log(`YouTube SEO 메타데이터 생성 요청 중… (${book}, ${minutes}분, Part ${part})`);
+
+  const d = await api("/api/actions/sc/seo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book, minutes, part })
+  });
+
+  if (!d.ok || !d.metadata) {
+    log(`SEO 메타데이터 생성 실패: ${d.error || "오류 발생"}`);
+    return;
+  }
+
+  const meta = d.metadata;
+  $("scSeoPanel").style.display = "block";
+
+  // 1) Titles 3 Pack
+  const titlesBox = $("scSeoTitles");
+  titlesBox.innerHTML = "";
+  (meta.titles || []).forEach(t => {
+    const typeLabel = t.type === "sleep" ? "🌙 감성 수면 유도형" : t.type === "modern" ? "📜 현대적 재해석 서사형" : "🎧 ASMR 귓속말형";
+    const div = document.createElement("div");
+    div.style.cssText = "display:flex;align-items:center;justify-content:space-between;background:#161b22;padding:6px 10px;border:1px solid #30363d;border-radius:6px;";
+    div.innerHTML = `
+      <div style="font-size:12px;"><strong style="color:#58a6ff;">[${typeLabel}]</strong> ${t.title}</div>
+      <button type="button" class="secondary" style="padding:2px 6px;font-size:11px;margin-left:8px;">📋 복사</button>
+    `;
+    div.querySelector("button").addEventListener("click", () => {
+      navigator.clipboard.writeText(t.title);
+      log(`제목 복사됨: "${t.title}"`);
+    });
+    titlesBox.appendChild(div);
+  });
+
+  // 2) Description
+  $("scSeoDesc").value = meta.fullDescription || meta.summary3Lines || "";
+
+  // 3) Thumbnail Copies
+  const thumbBox = $("scSeoThumbnails");
+  thumbBox.innerHTML = "";
+  (meta.thumbnailCopies || []).forEach(tc => {
+    const div = document.createElement("div");
+    div.style.cssText = "background:#161b22;padding:6px;border:1px solid #30363d;border-radius:6px;font-size:12px;";
+    div.innerHTML = `<div style="font-weight:bold;color:#e3b341;">${tc.main}</div><div class="muted" style="font-size:11px;">${tc.sub}</div>`;
+    thumbBox.appendChild(div);
+  });
+
+  // 4) Tags & Hashtags
+  $("scSeoTags").value = meta.tags || "";
+  $("scSeoHashtags").value = (meta.hashtags || []).join(" ");
+
+  log(`YouTube SEO 메타데이터 생성 완료! (캐시여부: ${d.cached ? "히트" : "신규"})`);
+});
+
+// Copy Handlers
+$("scCopyDescBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText($("scSeoDesc").value);
+  log("영상 설명란 복사 완료!");
+});
+
+$("scCopyTagsBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText($("scSeoTags").value);
+  log("유튜브 태그 복사 완료!");
+});
+
+$("scCopyHashtagsBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText($("scSeoHashtags").value);
+  log("상단 해시태그 복사 완료!");
+});
+
 loadEngines();
 loadVoices();
 fetchRecommendations();

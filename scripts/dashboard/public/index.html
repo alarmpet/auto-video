@@ -102,6 +102,61 @@
       </div>
     </div>
 
+    <!-- 6) 🚀 YouTube SEO & 마케팅 메타데이터 패널 -->
+    <div class="card wide" style="margin-top:12px;border:1px solid #388bfd;background:rgba(56,139,253,0.05);">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h3 style="margin:0;color:#58a6ff;">🚀 YouTube SEO & 마케팅 메타데이터 (제목, 설명, 썸네일, 태그, 해시태그)</h3>
+        <button type="button" id="scBtnSeo" style="padding:6px 14px;font-weight:bold;background:#238636;color:#fff;border:none;border-radius:6px;cursor:pointer;">
+          🚀 YouTube SEO 메타데이터 생성
+        </button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:4px 0 0 0;">
+        도서 선택 후 1-클릭으로 고CTR 제목 3종, 영상 설명란, 썸네일 카피, 유튜브 태그, 해시태그, PD 저작권 고지를 자동 조립합니다.
+      </p>
+
+      <!-- 📋 SEO 결과 패널 (기본 숨김) -->
+      <div id="scSeoPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);">
+        <!-- 제목 3종 -->
+        <div style="margin-bottom:12px;">
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#e3b341;">📌 CTR 최적화 유튜브 제목 추천 (3종 팩)</h4>
+          <div id="scSeoTitles" style="display:grid;gap:6px;"></div>
+        </div>
+
+        <!-- 영상 설명란 -->
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+            <h4 style="margin:0;font-size:13px;color:#e3b341;">📝 영상 설명란 (Description + PD 저작권 고지)</h4>
+            <button type="button" id="scCopyDescBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 설명란 전체 복사</button>
+          </div>
+          <textarea id="scSeoDesc" rows="8" readonly style="width:100%;font-family:monospace;font-size:12px;background:#0d1117;color:#c9d1d9;padding:8px;border:1px solid #30363d;border-radius:6px;box-sizing:border-box;"></textarea>
+        </div>
+
+        <!-- 썸네일 카피 -->
+        <div style="margin-bottom:12px;">
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#e3b341;">🖼️ 썸네일 헤드라인 카피 추천</h4>
+          <div id="scSeoThumbnails" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;"></div>
+        </div>
+
+        <!-- 태그 및 해시태그 -->
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <h4 style="margin:0;font-size:13px;color:#e3b341;">🏷️ 유튜브 태그 (500자 쉼표 구분)</h4>
+              <button type="button" id="scCopyTagsBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 태그 복사</button>
+            </div>
+            <input id="scSeoTags" readonly style="width:100%;font-size:12px;background:#0d1117;color:#c9d1d9;padding:6px;border:1px solid #30363d;border-radius:4px;box-sizing:border-box;" />
+          </div>
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <h4 style="margin:0;font-size:13px;color:#e3b341;">#️⃣ 상단 해시태그</h4>
+              <button type="button" id="scCopyHashtagsBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 해시태그 복사</button>
+            </div>
+            <input id="scSeoHashtags" readonly style="width:100%;font-size:12px;background:#0d1117;color:#c9d1d9;padding:6px;border:1px solid #30363d;border-radius:4px;box-sizing:border-box;" />
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 🎤 성우 오디션 패널 (14보이스 + 내 목소리 10초 샘플 청취 및 선택) -->
     <div class="card wide" style="margin-top:12px;">
       <div style="display:flex;align-items:center;justify-space-between;">
