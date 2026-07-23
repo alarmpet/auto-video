@@ -151,17 +151,18 @@ function pollTask(taskId, label) {
 
 // ---- 2) 대본 생성 ----
 $("scBtnScript").addEventListener("click", async () => {
-  const book = $("scBook").value.trim();
-  if (!book) { log("도서 ID를 입력하세요"); return; }
+  const book = $("scBook").value.trim() || "gutenberg-1342";
+  if (!$("scBook").value.trim()) $("scBook").value = book;
+  const partNum = Math.max(1, Number($("scPart").value || 1));
   const body = {
     book,
-    minutes: Number($("scMinutes").value || 90),
-    part: Math.max(0, Number($("scPart").value || 1) - 1),
+    minutes: Number($("scMinutes").value || 120),
+    part: partNum,
     authorDeath: $("scAuthorDeath").value ? Number($("scAuthorDeath").value) : null,
     firstPub: $("scFirstPub").value ? Number($("scFirstPub").value) : null,
     engine: $("scEngine").value
   };
-  log(`대본 생성 시작: ${book} ${body.minutes}분 Part${body.part + 1} (엔진 ${body.engine})`);
+  log(`대본 생성 시작: ${book} ${body.minutes}분 (엔진 ${body.engine})`);
   const r = await api("/api/actions/sc/script", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
   });

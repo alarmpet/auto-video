@@ -268,21 +268,26 @@ export function recommendBooks(workspaceRoot, options = {}) {
   };
 }
 
-export function startScript({ workspaceRoot, book, minutes = 90, part = 0, authorDeath, firstPub, engine }) {
+export function startScript({ workspaceRoot, book, minutes = 120, part = 1, authorDeath, firstPub, engine }) {
+  const meta = BOOK_META[book] || {};
+  const finalAuthorDeath = authorDeath != null ? authorDeath : meta.authorDeath;
+  const finalFirstPub = firstPub != null ? firstPub : meta.firstPub;
+  const finalPart = Math.max(1, Number(part || 1));
+
   const argv = [
     "scripts/sleep-classics-adapt.mjs",
     "--book", String(book),
     "--minutes", String(minutes),
-    "--part", String(part)
+    "--part", String(finalPart)
   ];
-  if (authorDeath != null) argv.push("--author-death", String(authorDeath));
-  if (firstPub != null) argv.push("--first-pub", String(firstPub));
+  if (finalAuthorDeath != null) argv.push("--author-death", String(finalAuthorDeath));
+  if (finalFirstPub != null) argv.push("--first-pub", String(finalFirstPub));
   const chosen = engine || sessionEngine || null;
   if (chosen) argv.push("--engine", chosen);
   return startTask({
     name: "sc-script", argv, cwd: workspaceRoot,
     env: chosen ? { YADAM_LLM_ENGINE: chosen } : {},
-    meta: { book, minutes, part, engine: chosen }
+    meta: { book, minutes, part: finalPart, engine: chosen }
   });
 }
 
