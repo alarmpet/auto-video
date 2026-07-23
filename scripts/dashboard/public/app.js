@@ -56,10 +56,13 @@ function renderJobs() {
     const cap = j.capcut?.hasHandoff
       ? `<span class="chip good">capcut</span>`
       : `<span class="chip">no-handoff</span>`;
+    const typeChip = j.isSmokeJob
+      ? `<span class="chip">smoke test</span>`
+      : `<span class="chip good">production</span>`;
     const st = `<span class="chip ${statusChip(j.status)}">${j.status || "?"}</span>`;
     btn.innerHTML = `
       <div class="id">${escapeHtml(j.jobId)}</div>
-      <div class="meta">${st} ${cap}
+      <div class="meta">${st} ${typeChip} ${cap}
         ${j.deliveryMode ? `<span class="chip">${escapeHtml(j.deliveryMode)}</span>` : ""}
         ${j.lastStage ? escapeHtml(j.lastStage) : ""}
       </div>`;
@@ -179,7 +182,8 @@ async function refresh() {
   if (selectedJobId) {
     await selectJob(selectedJobId);
   } else if (bootstrap.jobs && bootstrap.jobs.length > 0) {
-    await selectJob(bootstrap.jobs[0].jobId);
+    const targetJob = bootstrap.jobs.find(j => !j.isSmokeJob) || bootstrap.jobs[0];
+    await selectJob(targetJob.jobId);
   }
   log("refreshed", { jobs: bootstrap.jobCount });
 }
