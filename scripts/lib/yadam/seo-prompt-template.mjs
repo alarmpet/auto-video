@@ -39,6 +39,14 @@ export function buildAbridgedDisclosureNotice(isAbridged = false) {
   ].join("\n");
 }
 
+export function buildRetellingDisclosureNotice(isRetelling = false) {
+  if (!isRetelling) return "";
+  return [
+    `[어른을 위한 수면 동화 힐링 재해석 고지]`,
+    `• 본 영상은 전통 전래 동화·민담 모티프를 바탕으로 지친 하루 끝에 따뜻한 위로와 편안한 수면을 드릴 수 있도록 감성적으로 재해석한 힐링 오디오북입니다.`
+  ].join("\n");
+}
+
 export function compileSeoPrompt({ bookId, titleKo, authorName, minutes = 90, part = 1 }) {
   return `
 역할: 전문 유튜브 SEO 마케터 및 콘텐츠 기획자

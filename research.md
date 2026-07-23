@@ -292,6 +292,14 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
    - 대본(`script.txt`)과 성우 설정(`config/host.local.json`)은 브라우저 세션과 상관없이 디스크에 영구 보관된다.
    - 성우 변경 시 LLM 대본 생성을 다시 호출하지 않고, 기존 `script.txt`에서 선택한 성우로 음성만 즉시 재합성한다.
 
+### 7.8 SKU-B: 어른을 위한 힐링 수면 동화 재해석 엔진 (`sleep-folklore-healing`)
+
+주력 고전 완독 SKU-A (`sleep-classics`) 외에, 짧은 민담·동화를 성인용 수면 힐링 경험으로 확장하는 **2차 SKU-B (`sleep-folklore-healing`)**를 지원한다.
+
+- **길이 및 호흡:** 45~90분 단일 완결 (`floorMinutes: 45`, `defaultTargetMinutes: 60`, `maxMinutes: 90`, `cpm: 240`).
+- **4막 비트 확장 플래너 (`beat-expansion-planner.mjs`):** `chapterizer` 압축기와 분리되어 4막 비트 예산(18%-32%-30%-20%)을 동적으로 할당한다 (`targetChars = targetMinutes * 240`).
+- **안전 및 고지:** 최소 원문 요구자수(`minSourceChars: 2,500`), 전용 프롬프트 팩(`prompts/sleep-folklore-healing/`), 의료/치료 단정 클레임 필터링, 전통 민담 모티프 힐링 재해석 고지문(`buildRetellingDisclosureNotice`) 결합.
+
 ---
 
 ## 8. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)

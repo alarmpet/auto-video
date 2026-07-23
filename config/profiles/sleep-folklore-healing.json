@@ -1,0 +1,38 @@
+{
+  "profileId": "sleep-folklore-healing",
+  "name": "Sleep Folklore Healing (어른을 위한 힐링 수면 동화)",
+  "scriptMode": "adaptation",
+  "adaptation": {
+    "lengthPolicy": "healing-expansion",
+    "bodyStyle": "motif-faithful-healing-expansion",
+    "floorMinutes": 45,
+    "defaultTargetMinutes": 60,
+    "maxMinutes": 90,
+    "charsPerMinute": 240,
+    "minSourceChars": 2500,
+    "maxAllowedExpansion": 12.0,
+    "actWeights": [0.18, 0.32, 0.30, 0.20],
+    "prohibitedElements": [
+      "gratuitous_violence",
+      "abrupt_screams",
+      "harsh_villainy",
+      "medical_claim"
+    ],
+    "requireBeatCoverage": true,
+    "requireChapterCoverage": false,
+    "disclosure": "retelling"
+  },
+  "intro": {
+    "forbid": [
+      "ending-spoiler",
+      "medical-therapeutic-claim",
+      "guaranteed-sleep-claim"
+    ]
+  },
+  "codex": {
+    "promptPack": "prompts/sleep-folklore-healing"
+  },
+  "scriptQa": {
+    "profile": "healing-expansion"
+  }
+}
