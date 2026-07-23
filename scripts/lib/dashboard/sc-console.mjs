@@ -210,6 +210,7 @@ export function recommendBooks(workspaceRoot, options = {}) {
       try { sizeChars = readFileSync(srcPath, "utf8").length; } catch {}
       
       const existing = map.get(bookId) || {};
+      const estMin = sizeChars ? Math.round((sizeChars * 0.39) / 270) : 120;
       map.set(bookId, {
         bookId,
         title: existing.title || meta.title,
@@ -222,7 +223,9 @@ export function recommendBooks(workspaceRoot, options = {}) {
         sleepSuitability: existing.sleepSuitability || meta.sleepSuitability,
         clearance: existing.clearance || clearance.decision,
         sizeChars: sizeChars || existing.sizeChars || 0,
-        estParts: sizeChars ? Math.max(1, Math.round((sizeChars * 0.39) / (90 * 270))) : (existing.estParts || 12),
+        estMinutes: estMin,
+        mode: estMin <= 180 ? "faithful-single" : "abridged-night",
+        estParts: 1,
         sourceUrl: existing.sourceUrl || ""
       });
     }

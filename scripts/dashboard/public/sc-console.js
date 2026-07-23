@@ -71,9 +71,10 @@ async function fetchRecommendations() {
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #223;";
       const okColor = b.clearance === "ACCEPT" ? "#3fb950" : b.clearance === "REVIEW" ? "#d29922" : "#f85149";
+      const modeBadge = b.mode === "faithful-single" ? "완독" : "축약완결";
       row.innerHTML = `<span style="color:${okColor};font-size:11px;">${b.clearance}</span>
         <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${b.title}">${b.title}</span>
-        <span class="muted" style="font-size:11px;">~${b.estParts}부</span>`;
+        <span class="muted" style="font-size:11px;">[${modeBadge}] ~${b.estMinutes || 120}분</span>`;
       const btn = document.createElement("button");
       btn.className = "secondary";
       btn.textContent = "이 도서로";

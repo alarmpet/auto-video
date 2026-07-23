@@ -67,8 +67,8 @@
         <div class="gate-form" style="display:grid;gap:6px;">
           <label>도서 ID <input id="scBook" placeholder="gutenberg-1342" /></label>
           <div style="display:flex;gap:6px;">
-            <label style="flex:1;">분량(분) <input id="scMinutes" value="90" /></label>
-            <label style="flex:1;">Part <input id="scPart" value="1" /></label>
+            <label style="flex:1;">분량(분·60~360) <input id="scMinutes" type="number" min="60" max="360" step="10" value="120" title="하룻밤 한 번에 듣기: 기본 120분 (CTR 골든 60~180분, 최대 360분 완결)" /></label>
+            <label style="flex:1;">Part <input id="scPart" value="1" readonly title="하룻밤 단일 영상 완결" /></label>
           </div>
           <div style="display:flex;gap:6px;">
             <label style="flex:1;">저자사망 <input id="scAuthorDeath" placeholder="1817" /></label>
