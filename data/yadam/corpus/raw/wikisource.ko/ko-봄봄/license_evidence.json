@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceEditionId": "wikisource.ko:봄봄",
+  "sourceUrl": "https://ko.wikisource.org/wiki/%EB%B4%84%EB%B4%84",
+  "language": "ko",
+  "licenseClass": "public_domain",
+  "allowedUse": "full_text_adaptation",
+  "authorName": "김유정",
+  "authorDeathYear": 1937,
+  "firstPublicationYear": 1935,
+  "translationOf": null,
+  "modernEditionRisk": "low",
+  "licenseNotes": "Wikisource Public Domain text imported with verified author death year.",
+  "importedAt": "2026-07-23T17:23:29.283Z",
+  "sha256": "6a8c80328383b17eb5d88dd4a1611354a108dd79910f45f1498fed32fd8bd555"
+}
