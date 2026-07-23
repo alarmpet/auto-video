@@ -141,7 +141,16 @@ c:\Users\petbl\auto-video\
 - **RESTful API & 파일 서빙 샌드박스:**
   - `GET /api/jobs/:jobId/inspect?target=summary|script|characters|scenes|all`: 대시보드 웹 탭용 지연 로딩 API.
   - `GET /api/jobs/:jobId/file?path=...`: 잡 디렉토리 내 이미지(`.png`, `.jpg`, `.webp`) 서빙 샌드박스 (`assertRealPathWithin` 보안 검증).
-- **웹 대시보드 UI 탭 (`http://127.0.0.1:8787`):** `[📊 요약]`, `[📜 대본]`, `[👥 캐릭터]`, `[🎬 장면 프롬프트]`, `[⚙️ 운영]` 5개 시각적 탭 제공.
+- **웹 대시보드 UI 탭 (`http://127.0.0.1:8787`):** `[📊 요약]`, `[📜 대본]`, `[👥 캐릭터]`, `[🎬 장면 프롬프트]`, `[⚙️ 운영]` 5개 시각적 탭 및 상단 **🌙 Sleep Classics 콘솔 패널** 제공.
+
+### 4.7 Sleep Classics 운영 콘솔 백엔드 (`scripts/lib/dashboard/sc-console.mjs`)
+- **4엔진 자동 감지 및 선택 (Global & Session):** `codex-cli`, `claude-cli`, `grok-build-cli`, `antigravity-cli` 4개 LLM 엔진의 설치 상태/버전을 감지. `전역` 선택 시 `config/host.local.json`의 `llm.defaultEngine` 및 `fallbackOrder`를 영속 업데이트하고, `세션` 선택 시 메모리 상에서 주입.
+- **토큰 절약 계약 (Token-saving contract):** 자동 연쇄(Auto-cascade) 없이 개별 버튼 독립 실행.
+  - `POST /api/actions/sleep-classics/recommend`: 코퍼스 8권 PD clearance 게이트 및 수면적합도 랭킹 산출 (토큰 0).
+  - `POST /api/actions/sleep-classics/script`: `scripts/sleep-classics-adapt.mjs` 백그라운드 태스크 스폰 및 실시간 로그 수집 (1-based Part 디렉토리 정렬).
+  - `POST /api/actions/sleep-classics/tts-server`: Supertonic Python 프로세스 분리 스폰.
+  - `POST /api/actions/sleep-classics/ambient`: 수면 무드 8종 프롬프트 반환 (토큰 0).
+  - `POST /api/actions/sleep-classics/assemble`: 오디오 및 대본 선행 조건 검증 후 ffmpeg 조립 게이트 제어.
 
 ---
 
@@ -191,7 +200,72 @@ npm run yadam:dashboard
 
 ---
 
-## 7. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)
+## 7. 프로필 매트릭스 및 각색(Adaptation) 파이프라인 정책 (Sleep Classics)
+
+> **상태:** M0 정책 확정. `sleep-classics` 프로필 코드 착수(M1~) 전, 본 절이 계약의 단일 진실 원천이다. 세부 이행 계획은 [docs/superpowers/plans/2026-07-23-sleep-classics-audiobook-profile.md](docs/superpowers/plans/2026-07-23-sleep-classics-audiobook-profile.md) 참조. **모든 서브에이전트는 코퍼스 접근·QA 판정 시 본 절을 우선 준수한다.**
+
+### 7.1 프로필 매트릭스 (창작 vs 각색)
+
+파이프라인은 두 가지 성격의 프로필을 지원한다. 분기는 **`profileId` 문자열이 아니라 프로필의 정책 키(`scriptMode`, `visualPolicy.mode`, `corpusAccess.allowedUse`)로 판정**한다.
+
+| 축 | `yadam` / `gguljam-bible` (창작) | `sleep-classics` (각색) |
+|---|---|---|
+| `scriptMode` | (미설정 = `creative` 기본) | `adaptation` |
+| 소재 | 컨셉 창작 → 스토리 바이블 | PD 이중판정 통과 원어 원문 |
+| 코퍼스 이용등급 | `paraphrase_seed_only` (구조/모티프 시드) | `full_text_adaptation` (전문 각색) |
+| 대본 스테이지 | premium/flagship 다단계 창작 | 결정적 챕터 분할 + economy 재번역·각색 |
+| 비주얼 | Flow 캐릭터 시트 + 씬 이미지 + identity QA | `static-ambient` (Flow 0회 + 대체 체크리스트 QA) |
+| 대본 QA | HPSL·창작 twist 밸리데이터 | 각색 밸리데이터(커버리지·길이·수면톤·한역오염) |
+
+### 7.2 코퍼스 이용등급(`allowedUse`)과 프로필별 접근 격리 (**치명 계약**)
+
+`corpus-license-evidence.schema.json` / `retrieval-packet.schema.json`의 `allowedUse` enum에 **additive**로 `full_text_adaptation`을 추가한다(기존 값 비파괴). 기존 리트리벌은 `verbatimCopyForbidden: true`를 유지하며, 전문 각색은 sleep-classics 전용 조회 경로에서만 허용된다.
+
+| `allowedUse` | 의미 | 접근 가능 프로필 |
+|---|---|---|
+| `paraphrase_seed_only` | 구조/모티프 시드(≤400자 preview) | 창작 전 프로필 |
+| `setting_meta_only` | 배경·메타만 (CC-BY-SA 등) | 창작 전 프로필 |
+| `full_text_adaptation` | 전문 각색 원본 | **`sleep-classics`만** |
+| `none` | 사용 불가 | 없음 |
+
+**하드필터 (회귀 테스트 `allowed-use-isolation.test.mjs`로 고정):**
+- 창작(`scriptMode != adaptation`) 조회는 `full_text_adaptation` 원문을 **절대 리트리벌하지 못한다.**
+- 각색 조회는 `allowedUse === full_text_adaptation` + PD clearance `ACCEPT` 원문만.
+- `cc_by`/`cc_by_sa`는 전문 각색 **기본 거부**(귀속·동일조건 전파 미반영 시 위반 소지).
+
+### 7.3 다축 PD Clearance (단일 사망연 게이트 폐기)
+
+`sleep-classics` 잡 생성은 `pd-clearance.schema.json` 기반 **다축 판정**을 통과해야 한다. `license-gate.mjs`(클래스 분류)와 별개 계층인 `pd-license-gate.mjs`가 담당.
+- **자동 ACCEPT:** `us=pd` AND `kr=pd` AND `licenseClass ∈ {public_domain, cc0}` AND `allowedUse=full_text_adaptation` AND `translationOf=null` AND 원어 원문.
+- **REVIEW 큐:** 한 관할 불명, 유작·사후출판, 앤솔로지, 민담 채록본, `modernEditionRisk != low`.
+- **REJECT:** 현대 번역본, 주석본 중심, CC-BY-SA 전문각색, 증빙 부재.
+- 현대 한국어 번역본은 번역자 2차저작권으로 **입력·참조 전면 금지** — 언어 게이트 + 소스 화이트리스트 + n-gram 스크리닝 + **인간 샘플 대조(최종 안전장치)**.
+- Gutenberg 헤더/라이선스 블록은 정규화 단계에서 스트립하며, "Project Gutenberg" 명칭·로고는 채널 브랜딩에 사용하지 않는다.
+
+### 7.4 adaptation 스테이지별 LLM/결정적 분기
+
+19단계 스테이지 계약(§2.1)은 **불변**이다. `scriptMode: "adaptation"`일 때 서비스 내부에서 분기하며, `episode_outline`의 shortform "skip-artifact 후 advance" 선례를 확장한다.
+
+| 스테이지 | adaptation 동작 | LLM 티어 |
+|---|---|---|
+| `script_plan`, `episode_outline` | `chapterizer` 결정적 산출 | **LLM 0** |
+| `segment_drafts` | 세그먼트1=인트로 훅, 2~N=챕터 각색 | premium 1 + economy N-1 |
+| `production_images` 등 비주얼 | static-ambient 우회 (§7.5) | LLM/Flow 0 |
+| `story_bible` 등 비주얼 필드 | `visuals.status: "not_applicable"` (문자열 마커 금지, additive 상태값) | economy |
+
+각색 QA는 HPSL·창작 twist·성경 톤 규칙을 **비활성**하고, 원문 챕터 커버리지·수면 톤·인트로 스포일러·인명 일관성·한역 오염을 검사한다.
+
+### 7.5 static-ambient의 QA 의미 (**Pass Shell 아님**)
+
+이미지를 생성하지 않는 프로필이라도 `visual-qa`를 **자동 패스시키지 않는다**(§1.1 무결성 원칙 준수). `generationMode: "static-ambient"`일 때 visual-qa는 스킵이 아니라 **대체 체크리스트**를 실제 수행한다: 파일 존재, 해상도 min, 포맷, 라이선스 필드(`commercialOk`), 세그먼트 슬롯 매핑, kenburns 입력 유효성. 리포트에 `gateType: "static-ambient-checklist"`, `passedChecks[]`, `skippedChecks[]`를 명시하고, **체크리스트 실패 시 `IMAGES` 실패**로 처리한다.
+
+### 7.6 대시보드 쓰기 경계 (관측 계층 Read-Only 유지)
+
+§4.6 관측 계층(`inspect-service`)은 **Read-Only를 유지**한다. sleep-classics 콘솔 기능의 쓰기(잡 생성, `book-history.jsonl` append, `ambient-manifest.json` 갱신)는 **명시된 원장에 한해 `/api/actions/sleep-classics/*` actions 네임스페이스로만** 수행한다. inspect 경로에는 원장 쓰기를 금지한다.
+
+---
+
+## 8. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)
 
 1. **문서 동기화 의무 (Mandatory Document Update):**
    - 시스템 파이프라인 스테이지 변경, 스키마 수정, 주요 락 또는 프로비저닝 로직 수정 시 **반드시 본 문서(`research.md`)를 즉시 수정**해야 합니다.
