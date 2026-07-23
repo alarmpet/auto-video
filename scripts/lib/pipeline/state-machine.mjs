@@ -63,8 +63,11 @@ export async function acquireLock(jobDir) {
     }
 
     if (age > 300 && !pidAlive) {
-      const reclaimPath = join(jobDir, "quarantine/locks", `pipeline-${oldLock.leaseId}.json`);
+      console.warn(`[pipeline-lock] Reclaiming stale lock for job: pid=${oldLock.pid} leaseId=${oldLock.leaseId} age=${Math.round(age)}s acquiredAt=${oldLock.acquiredAt}`);
+      const reclaimDir = join(jobDir, "quarantine/locks");
+      const reclaimPath = join(reclaimDir, `pipeline-${oldLock.leaseId}.json`);
       try {
+        await open(reclaimDir).then(h => h.close()).catch(() => import("node:fs/promises").then(f => f.mkdir(reclaimDir, { recursive: true })));
         await rename(lockPath, reclaimPath);
       } catch (renameErr) {
         // ignore

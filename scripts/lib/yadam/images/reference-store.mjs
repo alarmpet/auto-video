@@ -94,12 +94,20 @@ export async function writeProvisionalReferenceSet({ jobDir, jobId, revision, cr
     artifactDependencies[`raster:${item.characterId}:${item.variantId}`] = primarySha256;
   }
 
+  if (dependencies.identityDistinctnessReportHash) {
+    if (!/^[0-9a-f]{64}$/.test(dependencies.identityDistinctnessReportHash)) {
+      throw Object.assign(new Error("reference dependency invalid: identityDistinctnessReportHash"), { code: "reference_dependency_invalid" });
+    }
+    artifactDependencies.identityDistinctnessReport = dependencies.identityDistinctnessReportHash;
+  }
+
   const setVal = {
     schemaVersion: "1.0.0",
     jobId,
     revision,
     createdAt,
     semanticHash: dependencies.semanticHash,
+    ...(dependencies.identityDistinctnessReportHash ? { identityDistinctnessReportHash: dependencies.identityDistinctnessReportHash } : {}),
     references: normalizedRefs
   };
 
