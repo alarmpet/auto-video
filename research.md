@@ -145,12 +145,13 @@ c:\Users\petbl\auto-video\
 
 ### 4.7 Sleep Classics 운영 콘솔 백엔드 (`scripts/lib/dashboard/sc-console.mjs`)
 - **4엔진 자동 감지 및 선택 (Global & Session):** `codex-cli`, `claude-cli`, `grok-build-cli`, `antigravity-cli` 4개 LLM 엔진의 설치 상태/버전을 감지. `전역` 선택 시 `config/host.local.json`의 `llm.defaultEngine` 및 `fallbackOrder`를 영속 업데이트하고, `세션` 선택 시 메모리 상에서 주입.
+- **메타데이터-퍼스트 PD 카탈로그 인덱스 (`scripts/corpus/build-sc-catalog.mjs`):** 빌드 타임에 `data/sleep-classics/catalog-pack.json` 50+ 사전 검증 시드 목록에 대해 `evaluatePdClearance`를 동적 실행하여 `data/sleep-classics/catalog.index.json` (~50KB) 구축. 이중 관할권 게이트 (US 출판년 $\le$ 1931 ∧ KR 사후 $\le$ 1955 ∧ 비번역) 100% 검증.
 - **토큰 절약 계약 (Token-saving contract):** 자동 연쇄(Auto-cascade) 없이 개별 버튼 독립 실행.
-  - `POST /api/actions/sleep-classics/recommend`: 코퍼스 8권 PD clearance 게이트 및 수면적합도 랭킹 산출 (토큰 0).
-  - `POST /api/actions/sleep-classics/script`: `scripts/sleep-classics-adapt.mjs` 백그라운드 태스크 스폰 및 실시간 로그 수집 (1-based Part 디렉토리 정렬).
-  - `POST /api/actions/sleep-classics/tts-server`: Supertonic Python 프로세스 분리 스폰.
-  - `POST /api/actions/sleep-classics/ambient`: 수면 무드 8종 프롬프트 반환 (토큰 0).
-  - `POST /api/actions/sleep-classics/assemble`: 오디오 및 대본 선행 조건 검증 후 ffmpeg 조립 게이트 제어.
+  - `POST /api/actions/sc/recommend`: `offset`, `limit`, `category`, `query` 기반 0-토큰 페이지네이션 및 순간 필터링 반환.
+  - `POST /api/actions/sc/script`: `scripts/sleep-classics-adapt.mjs` 백그라운드 태스크 스폰 및 실시간 로그 수집 (1-based Part 디렉토리 정렬).
+  - `POST /api/actions/sc/tts-server`: Supertonic Python 프로세스 분리 스폰.
+  - `POST /api/actions/sc/ambient`: 수면 무드 8종 프롬프트 반환 (토큰 0).
+  - `POST /api/actions/sc/assemble`: 오디오 및 대본 선행 조건 검증 후 ffmpeg 조립 게이트 제어.
 
 ---
 
