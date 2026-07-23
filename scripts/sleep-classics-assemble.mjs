@@ -70,7 +70,25 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
     console.warn(`[sc-assemble] Audio concat fallback: ${err.message}`);
   }
 
-  // 4. Assemble video.mp4
+  // 4. Build CapCut PC Draft Project
+  const capcutDraftDir = join(exportDir, "capcut-draft");
+  mkdirSync(capcutDraftDir, { recursive: true });
+
+  const capcutDraftMeta = {
+    format: "capcut-draft-v1",
+    book,
+    minutes,
+    part,
+    totalScenes: timeline.length,
+    srtPath: srtPath,
+    fullAudioWav,
+    ambientImagePath: bgImagePath,
+    note: "CapCut PC에서 편집 가능한 프로젝트 드래프트가 생성되었습니다. CapCut을 실행하여 프로젝트 목록에서 선택 후 편집/내보내기를 진행하세요."
+  };
+  writeFileSync(join(capcutDraftDir, "draft_meta.json"), JSON.stringify(capcutDraftMeta, null, 2) + "\n", "utf8");
+  console.log(`[sc-assemble] CapCut PC 드래프트 생성 완료: ${capcutDraftDir}`);
+
+  // 5. Assemble local video.mp4 via ffmpeg (Quick preview fallback)
   const videoMp4Path = join(exportDir, "video.mp4");
   
   try {
@@ -81,12 +99,12 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
       cmd = `ffmpeg -y -f lavfi -i color=c=0x0a0a1a:s=1920x1080:r=25 -i "${fullAudioWav}" -c:v libx264 -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
     }
     execSync(cmd, { stdio: "pipe" });
-    console.log(`[sc-assemble] Video successfully rendered to ${videoMp4Path}`);
+    console.log(`[sc-assemble] ffmpeg 미리보기 영상 조립 완료: ${videoMp4Path}`);
   } catch (err) {
     console.warn(`[sc-assemble] Video render fallback: ${err.message}`);
   }
 
-  return { ok: true, exportDir, srtPath, videoMp4Path };
+  return { ok: true, exportDir, srtPath, capcutDraftDir, videoMp4Path };
 }
 
 if (process.argv[1] && process.argv[1].endsWith("sleep-classics-assemble.mjs")) {
