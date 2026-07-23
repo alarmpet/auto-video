@@ -42,11 +42,25 @@ export async function normalizeAudioScene({ rawPath, request, jobDir, signal }) 
       normalizedPartPath
     ], { signal });
   } catch (err) {
-    // Quarantine/remove .part.wav on failure
+    // Quarantine failed raw file and clean part
     try {
-      await fsPromises.unlink(normalizedPartPath);
+      const qDir = resolve(jobDir, "quarantine/audio");
+      await fsPromises.mkdir(qDir, { recursive: true });
+      const qPath = join(qDir, `${request.sceneId}-failed-raw.wav`);
+      await fsPromises.copyFile(absRawPath, qPath).catch(() => {});
+      await fsPromises.unlink(normalizedPartPath).catch(() => {});
+      const incidentReport = {
+        schemaVersion: "1.0.0",
+        event: "AUDIO_NORMALIZATION_FAILED",
+        sceneId: request.sceneId,
+        rawPath,
+        quarantinePath: `quarantine/audio/${request.sceneId}-failed-raw.wav`,
+        error: err.message,
+        failedAt: new Date().toISOString()
+      };
+      await fsPromises.writeFile(join(qDir, `${request.sceneId}-incident.json`), JSON.stringify(incidentReport, null, 2));
     } catch {}
-    throw err;
+    throw Object.assign(err, { code: "AUDIO_NORMALIZATION_FAILED", sceneId: request.sceneId });
   }
 
   // Probe normalized file
