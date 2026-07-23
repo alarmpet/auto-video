@@ -219,10 +219,12 @@ npm run yadam:dashboard
 | 소재 | 컨셉 창작 → 스토리 바이블 | PD 이중판정 통과 원어 원문 |
 | 코퍼스 이용등급 | `paraphrase_seed_only` (구조/모티프 시드) | `full_text_adaptation` (전문 각색) |
 | 대본 스테이지 | premium/flagship 다단계 창작 | 결정적 챕터 분할 + economy 재번역·각색 |
-| 길이 정책 | 프로필별 target(10~120분) | **수면 낭독: floor 80분 · 기본 120분 · 최대 7시간(420분, 옵션)** |
+| 길이 정책 | 프로필별 target(10~120분) | **night-complete: 하룻밤 한 번에 듣기 (기본 120분 · CTR 골든 60~180분 · 최대 360분 캡)** |
 | 비주얼 | Flow 캐릭터 시트 + 씬 이미지 + identity QA | `static-ambient` (Flow 0회 + 대체 체크리스트 QA) |
 
-**길이 정책 (sleep-longform, 2026-07-23):** `sleep-classics`는 "90분 ±20%" 고정을 폐기. **개연성은 길이와 무관**하다 — chapterizer가 원문을 챕터 단위로 고정 압축률(0.39) 충실 각색하므로 에피소드 길이는 "챕터 수"만 바꾸고 문장 충실도는 불변이다(억지는 길이가 아니라 과압축에서 발생, 직렬화가 차단). **floor 80분 · 기본 target 120분(`defaultTargetMinutes`) · 최대 420분(7시간, 옵션)**. 자르는 기준은 시간이 아니라 **원작 구조 경계(권/막/챕터)** — 현재 챕터 끝 절단, 향후 Volume 경계 스냅 추가 예정. 장편은 권/막 단위 시리즈, 짧은 작품은 여러 편 번들. runt 파트(<80분)는 직전 파트에 병합. 길이 게이트(`checkLengthBudget`)는 `target ±20% AND ≥ floor(80분)`. 프로필 키: `targetMinutes.min/max = 80/420`, `adaptation.floorMinutes/defaultTargetMinutes/maxMinutes`.
+**길이 정책 (night-complete, 2026-07-24 개정):** `sleep-classics` 채널의 주력 SKU는 **"하룻밤에 한 번에 들으며 스토리가 한 호흡에 닫히는 완결 오디오북 (Single-Night Complete Experience)"**이다. 입문 단일 업로드는 **90~120분(CTR 골든 윈도우 60~180분)**을 타겟팅하며, 총 도서 분량 상한은 **최대 360분(6시간 하드 캡)**으로 제한한다 (`maxMinutes: 360`, `maxVideosPerBook: 1`).
+- **Short Books ($estFaithfulMinutes \le 180$):** `faithful-single` 모드로 원문 100% 완독 각색 (60~180분 단일 영상).
+- **Long Books ($estFaithfulMinutes > 180$):** `abridged-night` 모드로 Beat-Budget Keep-set 커버리지 축약 적용 (`sourceCompressionRatio: 0.39` 수면 Pacing 유지 + 부드러운 축약 고지 표기).
 | 대본 QA | HPSL·창작 twist 밸리데이터 | 각색 밸리데이터(커버리지·길이·수면톤·한역오염) |
 
 ### 7.2 코퍼스 이용등급(`allowedUse`)과 프로필별 접근 격리 (**치명 계약**)

@@ -31,6 +31,14 @@ export function buildPdLicenseNotice({ bookId, titleKo, authorName, authorDeathY
   ].join("\n");
 }
 
+export function buildAbridgedDisclosureNotice(isAbridged = false) {
+  if (!isAbridged) return "";
+  return [
+    `[작품 수면 각색 고지]`,
+    `• 본 영상은 하룻밤에 편안히 감상하실 수 있도록 원작의 핵심 줄거리를 부드럽게 각색·압축한 수면 전용 오디오북입니다.`
+  ].join("\n");
+}
+
 export function compileSeoPrompt({ bookId, titleKo, authorName, minutes = 90, part = 1 }) {
   return `
 역할: 전문 유튜브 SEO 마케터 및 콘텐츠 기획자
