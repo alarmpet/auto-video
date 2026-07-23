@@ -1,100 +1,126 @@
-# [Plan] Sleep Classics Max 6-Hour Duration Cap & YouTube Market Analysis Strategy
+# [Plan] Sleep Classics Max 6-Hour Duration Cap & Night-Complete Strategy (Revised)
 
 ## Overview
-This document specifies the technical design, policy update, market analysis, and adaptation ratio tuning to enforce a **Hard Upper Cap of Max 6 Hours Total Duration (Max 360 Minutes Total per Book)** for all Sleep Classics audiobook productions.
+This revised document specifies the technical design, policy update, market strategy, and dual-mode adaptation architecture (`night-complete`) to enforce a **Hard Upper Cap of Max 6 Hours Total Duration (Max 360 Minutes per Book)** for all Sleep Classics audiobook productions.
 
-Based on industry research of high-performing YouTube audiobook channels and viewer retention metrics, long-form content achieves optimal views and click-through rates (CTR) in the **60-min to 180-min single episode window**, with full multi-part book compilations capping out at **360 minutes (6 hours max)**.
+Based on industry research of high-performing YouTube audiobook channels and the operator review (`2026-07-24-sleep-classics-6hr-max-duration-plan-review.md`), the channel's primary product format is **"하룻밤에 한 번에 듣는 완결 오디오북 (Single-Night Complete Experience)"**. Entry-level single uploads target **90–120 minutes (CTR Golden Window: 60–180 min)**, with full single-video book compilations capped at **360 minutes (6 hours max)**.
 
 ---
 
-## User Review Required
+## User Review & Technical Architecture Update
 
 > [!IMPORTANT]
-> **Key Policy Shift & Rules:**
-> 1. **Hard Upper Cap:** Total duration per book across all parts is strictly capped at **Max 360 Minutes (6 Hours Total)**. (Previously up to 24 hours across 12 parts).
-> 2. **Part Count:** Each book adaptation will yield **1 to 3 parts maximum** (e.g., 2 parts x 120 min = 4 hrs, or 3 parts x 120 min = 6 hrs).
-> 3. **Dynamic Compression Ratio:** `chapterizer.mjs` will dynamically adjust the adaptation compression ratio based on source word count so that voluminous novels (e.g., 60-chapter books) naturally fit within the 6-hour ceiling without losing story coherence.
+> **Key Architecture Decisions (Incorporating Review & Technical Calibrations):**
+> 1. **Primary Product SKU (`night-complete`):** Single video per book (default 120 min, max 360 min). No 12-part series.
+> 2. **NO Compression Ratio Squishing:** We preserve `sourceCompressionRatio: 0.39` (reading speed `cpm: 270`) so that narrated sentences maintain a relaxing, unhurried sleep ASMR pacing. We DO NOT force squishing `ratio` down to 0.13!
+> 3. **Dual Adaptation Modes:**
+>    * **A. `faithful-single` (짧은 고전, e.g. 노인과 바다형):** If $estFaithfulMinutes \le 180$, translate/adapt 100% of chapters into a single 60~180 min video.
+>    * **B. `abridged-night` (장편 고전, e.g. 오만과 편견형):** If $estFaithfulMinutes > 180$, apply **Beat-Budget Keep-set Selection** (keep key plot spine scenes, e.g., 34% coverage for 360 min) and narrate selected scenes with unhurried sleep pacing. Includes explicit abridgement disclosure notice in description & intro.
 
 ---
 
-## YouTube Audiobook Competitor & Market Analysis Summary
+## Dual-Mode Pipeline Architecture
 
-| 분석 항목 | 유튜브 시장 수치 및 트렌드 | Sleep Classics 파이프라인 반영 |
-|---|---|---|
-| **골든 분량 (Golden Duration)** | **60분 ~ 180분 (1~3시간)** 영상이 가장 높은 클릭률(CTR)과 입문 시청자 수집 효과 창출 | 기본 파트 길이를 **90분 ~ 120분**으로 설정하여 높은 CTR 유지 |
-| **완통본 상한 (Full Edition Cap)** | **4시간 ~ 6시간 (240분~360분)** 통본 영상이 심야 올나잇 시청자 유지의 최대 효과점 | 전체 도서 총 분량을 **최대 6시간(360분, 1~3부작)**으로 제한 |
-| **인기 장르 Top 3** | 1. 서정적 힐링 고전 소설 (오만과 편견, 키다리 아저씨)<br>2. 철학적 동화 (어린 왕자, 앨리스)<br>3. 나직한 추리/모험 (셜록 홈즈) | PD 도서 추천 알고리즘(`recommendBooks`)에서 수면 적합도 상위 랭크 |
-| **저작권 클리어런스** | 시중 한국어 번역본 낭독 시 100% 저작권 침해. **PD 원문 직접 AI 재번역 필수** | Gutenberg 원어 원문 direct LLM 각색 + `pd-license-gate.mjs` 고지 자동 표기 |
-
----
-
-## Proposed System Changes & File Map
-
-```
-  [Book Selection: e.g. gutenberg-1342 (오만과 편견)]
-                         │
-                         ▼
-   [chapterizer.mjs: Dynamic Compression Ratio Calculation]
-   (Calculates Target Compression to ensure Total Minutes <= 360 min)
-                         │
-                         ▼
-   [Part Distribution: 1~3 Parts Maximum (e.g., 2 Parts x 120 min = 240 min)]
-                         │
-                         ▼
-   [sleep-classics-adapt.mjs & Generator]
-   (Generates script.json within max 6-hour limit)
+```text
+[Book Selection: e.g. gutenberg-1342 (오만과 편견)]
+                        │
+                        ▼
+   [planNightComplete() Check: estFaithfulMinutes vs targetMinutes]
+                        │
+        ┌───────────────┴───────────────┐
+        ▼                               ▼
+ [Mode A: faithful-single]     [Mode B: abridged-night]
+ (est <= 180 min)             (est > 180 min)
+ • Coverage: 100%             • Beat Budget / Keep-Set Selection
+ • Ratio: 0.39                • Coverage: targetMinutes / estFaithful
+ • Single 60~180 min video    • Ratio: 0.39 (Keep unhurried sleep pacing)
+                              • Single <= 360 min video + Disclosure Notice
 ```
 
 ---
 
-## Detailed Implementation Steps
+## Technical Specifications & Parameters
 
-### 1. Update Profile Policy (`config/profiles/sleep-classics.json`)
+| 항목 | 기존 (Series 중심) | 개정 `night-complete` (주력 SKU) | 비고 |
+|---|---|---|---|
+| **채널 포맷** | 12부작 18~24시간 충실 시리즈 | **단일 영상 1~3시간 (최대 6시간 완결)** | "하룻밤에 한 번에 듣는 고전" |
+| **CTR 골든 타임** | 미반영 | **60분 ~ 180분 (기본 120분)** | 입문 시청자 및 야간 수면 최적화 |
+| **최대 총 분량** | 420분 (7시간) | **360분 (6시간 하드 캡)** | `maxMinutes: 360`, `maxVideosPerBook: 1` |
+| **낭독 속도 (cpm)** | 300 | **270 자/분** | 수면 낭독 표준 Pacing 통일 |
+| **압축률 (`ratio`)** | 0.39 고정 | **0.39 고정 (Ratio squishing 금지)** | 장면 내 낭독 호흡은 항상 여유 유지 |
+| **장편 처리 방식** | 12부 전 챕터 순차 직렬화 | **Beat/Chapter Keep-set (커버리지 축약)** | 핵심 서사 축 중심 선정 + 축약 고지 표기 |
+
+---
+
+## Detailed File Changes
+
+### 1. Profile Policy (`config/profiles/sleep-classics.json`)
 
 #### [MODIFY] [sleep-classics.json](file:///c:/Users/petbl/auto-video/config/profiles/sleep-classics.json)
-- Set hard upper bound:
-  ```json
-  {
-    "targetMinutes": {
-      "min": 60,
-      "default": 120,
-      "maxBookTotalMinutes": 360,
-      "maxPartsPerBook": 3
+```json
+{
+  "scriptMode": "adaptation",
+  "adaptation": {
+    "lengthPolicy": "night-complete",
+    "floorMinutes": 60,
+    "defaultTargetMinutes": 120,
+    "maxMinutes": 360,
+    "maxVideosPerBook": 1,
+    "charsPerMinute": 270,
+    "sourceCompressionRatio": 0.39,
+    "sourceCompressionBounds": { "min": 0.32, "max": 0.48 },
+    "faithfulSingleThresholdMinutes": 180,
+    "abridged": {
+      "enabled": true,
+      "requireDisclosure": true
     }
+  }
+}
+```
+
+---
+
+### 2. Planner & Chapterizer Logic (`chapterizer.mjs`)
+
+#### [MODIFY] [chapterizer.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/corpus/chapterizer.mjs)
+- Add `planNightComplete({ sourceChars, targetMinutes = 120, cpm = 270, faithfulRatio = 0.39 })`:
+  ```js
+  export function planNightComplete({ sourceChars, targetMinutes = 120, cpm = 270, faithfulRatio = 0.39 }) {
+    const estFaithfulMin = (sourceChars * faithfulRatio) / cpm;
+    if (estFaithfulMin <= 180) {
+      return { mode: "faithful-single", sourceCompressionRatio: faithfulRatio, targetCoverage: 1.0 };
+    }
+    const targetCoverage = Math.min(1.0, (targetMinutes * cpm) / (sourceChars * faithfulRatio));
+    return {
+      mode: "abridged-night",
+      sourceCompressionRatio: faithfulRatio,
+      targetCoverage,
+      targetTotalKoreanChars: Math.round(targetMinutes * cpm)
+    };
   }
   ```
 
 ---
 
-### 2. Dynamic Compression Ratio in Chapterizer
+### 3. SEO & Disclosure Integration
 
-#### [MODIFY] [chapterizer.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/corpus/chapterizer.mjs)
-- Add `calculateTargetCompressionRatio({ sourceChars, targetTotalMinutes = 360 })`:
-  - Dynamically scales source compression ratio so total estimated output characters never exceed 6 hours of audio reading time (`360 min * 300 chars/min = 108,000 chars`).
-  - Ensures even 150,000-word classic novels fit within 1 to 3 parts (Max 6 hours total).
-
----
-
-### 3. Generator & Console Integration
-
-#### [MODIFY] [sleep-classics-adapt.mjs](file:///c:/Users/petbl/auto-video/scripts/sleep-classics-adapt.mjs)
-- Enforce `--max-total-minutes 360` parameter limit.
-
-#### [MODIFY] [sc-console.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/dashboard/sc-console.mjs)
-- Update console UI options: Part buttons capped at **Part 1, Part 2, Part 3** (Total Max 6h).
+#### [MODIFY] [seo-prompt-template.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/seo-prompt-template.mjs)
+- For `abridged-night` mode, automatically inject explicit disclosure notice:
+  `"본 영상은 하룻밤 사이에 편안히 감상하실 수 있도록 핵심 줄거리를 부드럽게 각색·압축한 수면 오디오북입니다."`
 
 ---
 
 ## Verification Plan
 
 ### Automated Tests
-1. **Chapterizer Duration Cap Test:** `test/yadam/chapterizer-duration-cap.test.mjs`
+1. **`planNightComplete` Test:** `test/yadam/night-complete-planner.test.mjs`
    ```bash
-   node --test test/yadam/chapterizer-duration-cap.test.mjs
+   node --test test/yadam/night-complete-planner.test.mjs
    ```
-   - Verifies that large texts (100k+ words) produce chapter maps with total duration $\le$ 360 minutes and total parts $\le$ 3.
+   - Verifies short books yield `faithful-single` (coverage 1.0, ratio 0.39).
+   - Verifies long books yield `abridged-night` with targetCoverage calculation and ratio $\ge$ 0.32.
 
 ### Manual Verification
 1. **Console Check:**
    - Select `gutenberg-1342` in `http://127.0.0.1:8787`.
-   - Verify that total generated parts are capped at 1~3 parts (Max 6 hours total).
+   - Verify plan outputs `abridged-night` with 120 min target and explicit disclosure notice.
