@@ -559,12 +559,27 @@ export async function buildApprovalTwoBundle({ jobDir, previewArtifacts }) {
 
   const candidateApprovalRevision = lastFormalApprovalRevision + 1;
 
+  // Collect unrepaired warnings from script QA if present
+  let unrepairedWarnings = [];
+  const scriptQaRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.script.qa");
+  if (scriptQaRecord) {
+    try {
+      const qaContent = JSON.parse(await readFile(join(jobDir, scriptQaRecord.path), "utf8"));
+      if (Array.isArray(qaContent.unrepairedWarnings)) {
+        unrepairedWarnings = qaContent.unrepairedWarnings;
+      } else if (Array.isArray(qaContent.warnings)) {
+        unrepairedWarnings = qaContent.warnings;
+      }
+    } catch {}
+  }
+
   const bundle = {
     schemaVersion: "1.0.0",
     documentType: "approval_2_bundle",
     approvedArtifactSetHash,
     artifacts: artifactList,
-    candidateApprovalRevision
+    candidateApprovalRevision,
+    unrepairedWarnings
   };
 
   const bundlePath = join(jobDir, "approvals/approval-2-bundle.json");
