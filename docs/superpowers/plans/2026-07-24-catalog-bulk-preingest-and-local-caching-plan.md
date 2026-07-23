@@ -1,101 +1,108 @@
-# [Plan] Catalog Bulk Pre-Ingest & Local DB Caching Plan for Token & Latency Optimization
+# [Plan] Catalog Raw Text Warming & Local Cache Plan (Revised)
 
 ## Overview
-This document specifies the technical design, token-saving analysis, and CLI batch pipeline for **pre-downloading and indexing all catalog books (96+ works) into the local disk/SQLite DB (`data/yadam/corpus/`)**.
+This revised document specifies the technical design, caching layer taxonomy, and batch CLI architecture for **pre-downloading and warming raw text files for catalog books (`catalog.index.json` & `catalog-pack.json`) into local storage (`data/yadam/corpus/raw/`)**.
 
-Pre-downloading and storing full text locally achieves:
-1. **0 Network Latency:** Eliminates network HTTP fetching during user script generation (start latency drops from ~15s to **0.01s instant local read**).
-2. **100% Deterministic Chapter Chunking:** Pre-calculates chapter boundaries and stores pre-processed chunks in local SQLite (`corpus.sqlite`), enabling 50%~90% LLM Input Prompt Token Caching discounts.
-3. **0 Duplicate Token Waste (LLM Local Cache):** Combined with `llm-cache.mjs`, re-running or modifying voice parameters consumes **0 LLM tokens (100% token saving)**.
+This plan provides clear separation across **3 Distinct Performance & Token-Saving Caching Layers**:
+1. **Layer 1: Raw Text File Warming (`raw/<connector>/<id>/source.txt`):** Eliminates runtime 1-time HTTP network fetch latency (drops start latency from ~15s to **0.01s instant local file read**).
+2. **Layer 2: LLM Script Adaptation Cache (`exports/.adapt-cache/<bookId>/`):** Reuses generated chapter scripts during restarts/retries.
+3. **Layer 3: Script & Audio Disk Persistence (`exports/<jobId>/script.txt` & `audio/*.wav`):** TTS voice changes or video re-assembly consume **0 LLM Tokens** by reusing existing scripts.
 
 ---
 
-## User Review Required
+## User Review & Architecture Integration
 
 > [!IMPORTANT]
-> **Token & Performance Optimization Summary:**
-> - **Bulk Pre-Ingest Target:** Pre-download all 96+ catalog books (`catalog.index.json`) into `data/yadam/corpus/raw/<connector>/<bookId>/source.txt` and `corpus.sqlite`.
-> - **Token Savings:**
->   - Web HTTP Requests: Reduced to **0** at runtime.
->   - Input Token Discount: Up to **90% discount** via Anthropic Prompt Caching & deterministic chapter prefixes.
->   - Local Response Cache: **100% 0-Token reuse** when regenerating TTS or modified parameters.
+> **Key Strategic & Engineering Decisions (Incorporating Review Feedback):**
+> 1. **Unified `ensureSource(bookId)` Helper:** Shared between on-demand script adaptation (`sleep-classics-adapt.mjs`) and batch pre-ingest CLI.
+> 2. **Clean Storage Separation:** Bulk pre-ingested texts are stored cleanly as raw text files (`data/yadam/corpus/raw/books.gutenberg/<id>/source.txt`) with `license_evidence.json`, without forcing runtime-parameter-dependent chapter maps into global SQLite.
+> 3. **Console `localCached` Badge:** Adds a `localCached: true/false` indicator in SC Console so operators can visually see which books are instantly ready locally.
+> 4. **Rate-Limited Batch CLI:** Rate-limited concurrency ($\le 2$) with retry policy to respect Project Gutenberg mirror guidelines.
 
 ---
 
-## Proposed Architecture & File Structure
+## Architecture & Caching Taxonomy
 
 ```text
                ┌────────────────────────────────────────────────────────┐
-               │  Bulk Pre-Ingest CLI (scripts/corpus/preingest-catalog.mjs)│
+               │  Catalog Pre-Ingest CLI (ingest-cli ensure-catalog)   │
                └───────────────────┬────────────────────────────────────┘
                                    │
-      ┌────────────────────────────┼───────────────────────────┐
-      ▼                            ▼                           ▼
-[Gutenberg Books (78)]    [Wikisource Books (4)]       [Manual Books (14)]
-gutenberg-103, 1342...    ko-봄봄, 운수 좋은 날...      manual/...
-      │                            │                           │
-      └────────────────────────────┼───────────────────────────┘
+                                   ▼
+                   [Unified Helper: ensureSource(bookId)]
+            - Checks local disk -> If missing, fetches raw text (concurrency <= 2)
+            - ACCEPT clearance only -> Writes source.txt & license_evidence.json
                                    │
                                    ▼
-          [Multi-Root Store & SQLite Index: data/yadam/corpus/]
-            ├── raw/<connector>/<bookId>/
-            │     ├── source.txt (Full Text)
-            │     └── license_evidence.json
-            └── index/corpus.sqlite (FTS & Pre-Split Chunks)
+         [Layer 1: Raw Text Warming Store (data/yadam/corpus/raw/)]
+               ├── books.gutenberg/<id>/source.txt (0.01s Local Read)
+               └── license_evidence.json
                                    │
                                    ▼
-             [Instant 0.01s Local Script Adaptor & LLM Cache]
-                   (0 Network Overhead · Max Prompt Cache Hit)
+        [Layer 2: Adaptation Cache (exports/.adapt-cache/<id>/)]
+               └── Reuses generated LLM chapter scripts
+                                   │
+                                   ▼
+    [Layer 3: Script & Audio Disk Store (exports/sleep-classics-.../)]
+               └── script.txt & audio/*.wav (0 LLM Tokens on TTS/Assemble)
 ```
 
 ---
 
-## Detailed File Changes
+## Phased Implementation Milestones
 
-### 1. New Catalog Bulk Pre-Ingester CLI
+| Phase | Component | Key Deliverables |
+|---|---|---|
+| **M0** | Unified `ensureSource(bookId)` | Shared source resolver in `scripts/lib/yadam/corpus/ensure-source.mjs` |
+| **M1** | Console `localCached` Badge | Display `localCached: true/false` in SC Console (`sc-console.mjs` & `sc-console.js`) |
+| **M2** | Batch Catalog Warmer CLI | `ingest-cli.mjs ensure-catalog --only-clearance ACCEPT --limit N` |
+| **M3** | Adapt-Cache Key Hash Hardening | Add `sourceSha256` and `profileHash` to `.adapt-cache` keys |
 
-#### [NEW] [scripts/corpus/preingest-catalog.mjs](file:///c:/Users/petbl/auto-video/scripts/corpus/preingest-catalog.mjs)
-- Iterates over all books in `data/sleep-classics/catalog.index.json` and `catalog-pack.json`.
-- Checks if local `source.txt` exists; if missing, triggers `ingestGutenbergBook()` or `importWikisourceWork()`.
-- Generates pre-processed chapter maps and stores evidence JSON.
-- Command:
-  ```bash
-  node scripts/corpus/preingest-catalog.mjs [--concurrency 3] [--force]
+---
+
+## Detailed Component Specifications
+
+### 1. Unified Source Resolver (`ensure-source.mjs`)
+
+#### [NEW] [scripts/lib/yadam/corpus/ensure-source.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/yadam/corpus/ensure-source.mjs)
+- Unified function for checking and fetching raw source text:
+  ```js
+  export async function ensureSource({ workspaceRoot, bookId, autoIngest = true })
   ```
 
 ---
 
-### 2. Ingest Mesh CLI Integration
+### 2. Ingest CLI Subcommand (`ingest-cli.mjs`)
 
 #### [MODIFY] [scripts/corpus/ingest-cli.mjs](file:///c:/Users/petbl/auto-video/scripts/corpus/ingest-cli.mjs)
-- Add `preingest-catalog` subcommand:
+- Add `ensure-catalog` subcommand:
   ```bash
-  node scripts/corpus/ingest-cli.mjs preingest-catalog
+  node scripts/corpus/ingest-cli.mjs ensure-catalog [--limit 20] [--concurrency 2] [--dry-run]
   ```
 
 ---
 
-### 3. SC Console Dashboard Status Badge
+### 3. Console `localCached` Badge (`sc-console.mjs`)
 
 #### [MODIFY] [scripts/lib/dashboard/sc-console.mjs](file:///c:/Users/petbl/auto-video/scripts/lib/dashboard/sc-console.mjs)
-- Update `recommendBooks()` to add `localCached: true` badge when source text is pre-downloaded in local DB/disk.
+- Update `recommendBooks()` to add `localCached: true` if `source.txt` exists on disk.
 
 ---
 
 ## Verification Plan
 
 ### Automated Tests
-1. **Bulk Pre-Ingest Test:** `test/yadam/preingest-catalog.test.mjs`
+1. **Ensure-Source Test:** `test/yadam/ensure-source.test.mjs`
    ```bash
-   node --test test/yadam/preingest-catalog.test.mjs
+   node --test test/yadam/ensure-source.test.mjs
    ```
-   - Verifies batch pre-ingest logic for catalog items.
-   - Verifies local cached status detection in `recommendBooks()`.
+   - Verifies `ensureSource` returns existing file without HTTP fetch.
+   - Verifies evidence schema structure.
 
 ### Manual Verification
-1. **Run Bulk Pre-Ingest CLI:**
-   - Execute `node scripts/corpus/preingest-catalog.mjs`.
-   - Verify all 96 catalog books are stored in `data/yadam/corpus/raw/books.gutenberg/`.
+1. **Run Batch Catalog Warmer:**
+   - Execute `node scripts/corpus/ingest-cli.mjs ensure-catalog --limit 5`.
+   - Verify 5 Gutenberg books are cached locally in `data/yadam/corpus/raw/books.gutenberg/`.
 2. **Console Check:**
    - Open `http://127.0.0.1:8787`.
-   - Verify all books display `localCached: true` and start instantly in 0.01 seconds!
+   - Verify `localCached: true` badge appears next to pre-downloaded books!
