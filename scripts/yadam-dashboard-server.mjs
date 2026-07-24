@@ -29,8 +29,13 @@ import {
   recommendBooks,
   startScript,
   startTtsServer,
+  startTtsAction,
+  startAssembleAction,
+  generateSeoMetadata,
   ambientPrompts,
   scriptStatus,
+  readScriptText,
+  listGeneratedAudio,
   getTask,
   listTasks,
   getVoices,
@@ -461,11 +466,12 @@ const server = createServer(async (req, res) => {
       const result = startScript({
         workspaceRoot,
         book: body.book,
-        minutes: body.minutes || 90,
+        minutes: body.minutes || 120,
         part: body.part || 0,
         authorDeath: body.authorDeath ?? body["author-death"] ?? null,
         firstPub: body.firstPub ?? body["first-pub"] ?? null,
-        engine: body.engine || null
+        engine: body.engine || null,
+        voiceMode: body.voiceMode || "auto"
       });
       return sendJson(res, result.ok ? 200 : 400, result);
     }
@@ -492,7 +498,7 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/actions/sc/tts" && method === "POST") {
       const body = await readBody(req);
-      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
+      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 120, part: body.part || 1 });
       if (!st.hasScript) {
         return sendJson(res, 400, { ok: false, error: `대본 없음 — 먼저 대본 생성. (${st.scriptPath})` });
       }
@@ -500,7 +506,7 @@ const server = createServer(async (req, res) => {
       const result = startTtsAction({
         workspaceRoot,
         book: body.book,
-        minutes: body.minutes || 90,
+        minutes: body.minutes || 120,
         part: body.part || 1,
         voice
       });
@@ -509,14 +515,14 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/actions/sc/assemble" && method === "POST") {
       const body = await readBody(req);
-      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 90, part: body.part || 1 });
+      const st = scriptStatus({ workspaceRoot, book: body.book, minutes: body.minutes || 120, part: body.part || 1 });
       if (!st.hasScript) {
         return sendJson(res, 400, { ok: false, error: `대본(script.txt) 없음 — 먼저 대본 생성 및 오디오 합성 진행 필요.`, dir: st.dir });
       }
       const result = startAssembleAction({
         workspaceRoot,
         book: body.book,
-        minutes: body.minutes || 90,
+        minutes: body.minutes || 120,
         part: body.part || 1
       });
       return sendJson(res, 200, result);
@@ -528,10 +534,43 @@ const server = createServer(async (req, res) => {
       const result = generateSeoMetadata({
         workspaceRoot,
         book: body.book,
-        minutes: body.minutes || 90,
+        minutes: body.minutes || 120,
         part: body.part || 1
       });
       return sendJson(res, 200, result);
+    }
+
+    if (path === "/api/actions/sc/script-text" && method === "GET") {
+      const book = url.searchParams.get("book");
+      if (!book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      return sendJson(res, 200, readScriptText({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/audio-list" && method === "GET") {
+      const book = url.searchParams.get("book");
+      if (!book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      return sendJson(res, 200, listGeneratedAudio({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/audio-file" && method === "GET") {
+      const book = url.searchParams.get("book");
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      const file = url.searchParams.get("file") || "";
+      if (!book || !file) return sendJson(res, 400, { ok: false, error: "book and file required" });
+      const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+      const normDir = resolve(dir).toLowerCase();
+      const filePath = resolve(join(dir, file));
+      if (!filePath.toLowerCase().startsWith(normDir) || !existsSync(filePath)) {
+        return sendJson(res, 404, { ok: false, error: "audio file not found" });
+      }
+      res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+      res.end(readFileSync(filePath));
+      return;
     }
 
     // static

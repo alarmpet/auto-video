@@ -300,6 +300,17 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
 - **4막 비트 확장 플래너 (`beat-expansion-planner.mjs`):** `chapterizer` 압축기와 분리되어 4막 비트 예산(18%-32%-30%-20%)을 동적으로 할당한다 (`targetChars = targetMinutes * 240`).
 - **안전 및 고지:** 최소 원문 요구자수(`minSourceChars: 2,500`), 전용 프롬프트 팩(`prompts/sleep-folklore-healing/`), 의료/치료 단정 클레임 필터링, 전통 민담 모티프 힐링 재해석 고지문(`buildRetellingDisclosureNotice`) 결합.
 
+### 7.9 Multi-Voice (다중 성우) 오디오북 파이프라인
+
+단일 내레이터 낭독의 지루함을 개선하고 몰입감을 극대화하는 **저비용 다중 성우(멀티보이스) 파이프라인**을 제공한다.
+
+- **3단계 계층 설계 (Tiered Architecture):**
+  - **Tier A (무료 정규식 추출):** `dialogue-extractor.mjs`가 인용구(`"..."`, `“...”`, `「...」`) 및 60자 문맥을 정규식으로 추출 (0 LLM 토큰).
+  - **Tier B (책 1권당 1회 LLM 귀속):** `speaker-attribution.md` 프롬프트로 대사 리스트만 모아 1회 호출 (`+$0.05~$0.15` 내외 극저비용). `speaker-map.json` 보관.
+  - **Tier C (결정론적 성우 배정):** `character-voice-assigner.mjs`가 등장인물 성별/대사량에 따라 14인 성우 카탈로그(`M1..M5`, `F1..F5`)에 1:1 매핑 (0 LLM 토큰). `character-voice-map.json` 보관.
+- **인용구 경계 씬 세분화 & 음성 동적 교체:** `splitScriptIntoTtsScenes`가 나레이션과 등장인물 대사를 씬 단위로 깔끔히 분리하고, `runSleepClassicsTts`가 씬별 `sc.voiceId` 매개변수에 맞추어 Supertonic TTS 음색을 실시간 전환.
+- **3단 유저 토글:** 콘솔 UI에서 `auto` (대사 비중 8% 이상 시 추천), `single` (단일 내레이터 고정), `multi` (강제 멀티보이스) 지원.
+
 ---
 
 ## 8. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)

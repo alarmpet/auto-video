@@ -271,7 +271,7 @@ export function recommendBooks(workspaceRoot, options = {}) {
   };
 }
 
-export function startScript({ workspaceRoot, book, minutes = 120, part = 1, authorDeath, firstPub, engine }) {
+export function startScript({ workspaceRoot, book, minutes = 120, part = 1, authorDeath, firstPub, engine, voiceMode = "auto" }) {
   const meta = BOOK_META[book] || {};
   const finalAuthorDeath = authorDeath != null ? authorDeath : meta.authorDeath;
   const finalFirstPub = firstPub != null ? firstPub : meta.firstPub;
@@ -281,7 +281,8 @@ export function startScript({ workspaceRoot, book, minutes = 120, part = 1, auth
     "scripts/sleep-classics-adapt.mjs",
     "--book", String(book),
     "--minutes", String(minutes),
-    "--part", String(finalPart)
+    "--part", String(finalPart),
+    "--voice-mode", String(voiceMode)
   ];
   if (finalAuthorDeath != null) argv.push("--author-death", String(finalAuthorDeath));
   if (finalFirstPub != null) argv.push("--first-pub", String(finalFirstPub));
@@ -290,7 +291,7 @@ export function startScript({ workspaceRoot, book, minutes = 120, part = 1, auth
   return startTask({
     name: "sc-script", argv, cwd: workspaceRoot,
     env: chosen ? { YADAM_LLM_ENGINE: chosen } : {},
-    meta: { book, minutes, part: finalPart, engine: chosen }
+    meta: { book, minutes, part: finalPart, engine: chosen, voiceMode }
   });
 }
 
@@ -313,7 +314,7 @@ export function ambientPrompts() {
   };
 }
 
-export function startTtsAction({ workspaceRoot, book, minutes = 90, part = 1, voice }) {
+export function startTtsAction({ workspaceRoot, book, minutes = 120, part = 1, voice }) {
   const argv = [
     "scripts/sleep-classics-tts.mjs",
     "--book", String(book),
@@ -327,7 +328,7 @@ export function startTtsAction({ workspaceRoot, book, minutes = 90, part = 1, vo
   });
 }
 
-export function startAssembleAction({ workspaceRoot, book, minutes = 90, part = 1 }) {
+export function startAssembleAction({ workspaceRoot, book, minutes = 120, part = 1 }) {
   const argv = [
     "scripts/sleep-classics-assemble.mjs",
     "--book", String(book),
@@ -340,7 +341,7 @@ export function startAssembleAction({ workspaceRoot, book, minutes = 90, part = 
   });
 }
 
-export function generateSeoMetadata({ workspaceRoot, book, minutes = 90, part = 1 }) {
+export function generateSeoMetadata({ workspaceRoot, book, minutes = 120, part = 1 }) {
   const cacheDir = join(workspaceRoot, "exports/.seo-cache");
   mkdirSync(cacheDir, { recursive: true });
   const cachePath = join(cacheDir, `${book}-${minutes}min-part${part}.json`);
@@ -387,7 +388,7 @@ export function generateSeoMetadata({ workspaceRoot, book, minutes = 90, part = 
 }
 
 /** Preconditions for TTS/assemble: does a generated script exist for this book? */
-export function scriptStatus({ workspaceRoot, book, minutes = 90, part = 1 }) {
+export function scriptStatus({ workspaceRoot, book, minutes = 120, part = 1 }) {
   const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
   const scriptPath = join(dir, "script.txt");
   const audioDir = join(dir, "audio");
@@ -397,6 +398,42 @@ export function scriptStatus({ workspaceRoot, book, minutes = 90, part = 1 }) {
     hasAudio: existsSync(audioDir),
     scriptPath
   };
+}
+
+/** Reads the generated script.txt for browser preview (modal). */
+export function readScriptText({ workspaceRoot, book, minutes = 120, part = 1 }) {
+  const st = scriptStatus({ workspaceRoot, book, minutes, part });
+  if (!st.hasScript) return { ok: false, error: "script not found", dir: st.dir };
+  const text = readFileSync(st.scriptPath, "utf8");
+  const charCount = text.length;
+  const estMinutes = Math.round((charCount * 0.39) / 270);
+  return { ok: true, text, charCount, estMinutes, scriptPath: st.scriptPath };
+}
+
+/** Lists generated TTS audio for browser preview: per-scene wavs, or the merged full_narration.wav after assemble. */
+export function listGeneratedAudio({ workspaceRoot, book, minutes = 120, part = 1 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const fullNarrationPath = join(dir, "full_narration.wav");
+  const timelinePath = join(dir, "audio-timeline.json");
+  if (existsSync(fullNarrationPath)) {
+    return {
+      ok: true,
+      mode: "merged",
+      audioUrl: `/api/actions/sc/audio-file?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}&file=full_narration.wav`
+    };
+  }
+  if (!existsSync(timelinePath)) return { ok: false, error: "audio not generated yet" };
+  const timeline = JSON.parse(readFileSync(timelinePath, "utf8"));
+  const scenes = timeline
+    .filter(t => t.wavPath)
+    .map(t => ({
+      sceneId: t.sceneId,
+      textPreview: (t.text || "").slice(0, 40),
+      durationSec: (t.durationMs || 0) / 1000,
+      audioUrl: `/api/actions/sc/audio-file?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}&file=audio/${t.sceneId}.wav`
+    }));
+  if (scenes.length === 0) return { ok: false, error: "audio not generated yet" };
+  return { ok: true, mode: "scenes", scenes };
 }
 
 export function startTtsServer({ workspaceRoot, hostConfig }) {

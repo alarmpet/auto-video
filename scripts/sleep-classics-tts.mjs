@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { splitScriptIntoTtsScenes, generateAudioTimeline } from "./lib/yadam/sleep-tts-utils.mjs";
+import { splitScriptIntoTtsScenes, generateAudioTimeline, MAX_TTS_CHAR_LIMIT } from "./lib/yadam/sleep-tts-utils.mjs";
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -47,10 +47,23 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
     } catch {}
   }
 
-  console.log(`[sc-tts] Starting TTS synthesis for ${dirName} (Voice: ${voiceId})...`);
+  console.log(`[sc-tts] Starting TTS synthesis for ${dirName} (Narrator Voice: ${voiceId})...`);
+
+  // Load speaker & character voice map if available (Multi-Voice)
+  let speakerData = null;
+  const speakerMapPath = join(exportDir, "speaker-map.json");
+  const charVoiceMapPath = join(exportDir, "character-voice-map.json");
+  if (existsSync(speakerMapPath) && existsSync(charVoiceMapPath)) {
+    try {
+      const sp = JSON.parse(readFileSync(speakerMapPath, "utf8"));
+      const cv = JSON.parse(readFileSync(charVoiceMapPath, "utf8"));
+      speakerData = { attributions: sp.attributions || [], characters: sp.characters || [], characterVoiceMap: cv };
+      console.log(`[sc-tts] Multi-Voice Enabled: ${Object.keys(cv).length} character voice assignments loaded.`);
+    } catch {}
+  }
 
   const scriptJson = JSON.parse(readFileSync(scriptJsonPath, "utf8"));
-  const scenes = splitScriptIntoTtsScenes(scriptJson);
+  const scenes = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, speakerData);
   const audioDir = join(exportDir, "audio");
   mkdirSync(audioDir, { recursive: true });
 
@@ -58,9 +71,19 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
   const pyCli = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\src\\supertonic3_cli.py";
 
   const processedScenes = [];
+  const failedScenes = [];
+
+  const resolveBaseVoice = (vid) => {
+    if (["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].includes(vid)) return vid;
+    if (String(vid).startsWith("F")) return "F4";
+    return "M4";
+  };
 
   for (let i = 0; i < scenes.length; i++) {
     const sc = scenes[i];
+    if (sc.text.length > MAX_TTS_CHAR_LIMIT) {
+      console.warn(`[sc-tts] ${sc.sceneId} exceeds MAX_TTS_CHAR_LIMIT (${sc.text.length} chars) — splitter bug, ONNXRuntime crash risk.`);
+    }
     const wavPath = join(audioDir, `${sc.sceneId}.wav`);
 
     // Write temp txt for python CLI
@@ -68,18 +91,15 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
     writeFileSync(txtPath, sc.text, "utf8");
 
     try {
-      // Resolve builtin voice preset for Supertonic Python engine (M1..M5, F1..F5)
-      let baseVoice = "M1";
-      if (["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].includes(voiceId)) {
-        baseVoice = voiceId;
-      } else if (voiceId.startsWith("F")) {
-        baseVoice = "F4";
-      } else {
-        baseVoice = "M4";
-      }
+      const sceneVoice = sc.voiceId || voiceId;
+      const baseVoice = resolveBaseVoice(sceneVoice);
 
       const cmd = `"${pyExec}" "${pyCli}" --input "${txtPath}" --output "${wavPath}" --voice "${baseVoice}" --speed 0.9 --total-step 8`;
       execSync(cmd, { stdio: "pipe" });
+
+      if (!existsSync(wavPath)) {
+        throw new Error("wav output file was not created");
+      }
 
       // Measure duration with ffprobe if available or estimate
       let durationSec = 4.0;
@@ -90,8 +110,10 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
 
       processedScenes.push({ ...sc, durationSec, wavPath });
     } catch (err) {
-      console.warn(`[sc-tts] Synthesis fallback for ${sc.sceneId}: ${err.message}`);
-      processedScenes.push({ ...sc, durationSec: 3.5, wavPath });
+      console.error(`[sc-tts] SYNTHESIS FAILED for ${sc.sceneId} ("${sc.text.slice(0, 40)}..."): ${err.message}`);
+      failedScenes.push({ sceneId: sc.sceneId, text: sc.text, error: err.message });
+      // wavPath: null so downstream assemble can skip this scene instead of concatenating a missing file
+      processedScenes.push({ ...sc, durationSec: 0, wavPath: null });
     }
   }
 
@@ -100,17 +122,22 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
   const timelinePath = join(exportDir, "audio-timeline.json");
   writeFileSync(timelinePath, JSON.stringify(timeline, null, 2) + "\n", "utf8");
 
-  console.log(`[sc-tts] TTS synthesis complete for ${dirName}. Timeline saved to ${timelinePath}`);
-  return { ok: true, exportDir, timelinePath, totalScenes: scenes.length };
+  if (failedScenes.length > 0) {
+    console.warn(`[sc-tts] ${failedScenes.length}/${scenes.length} scene(s) failed to synthesize.`);
+  } else {
+    console.log(`[sc-tts] TTS synthesis complete for ${dirName}. Timeline saved to ${timelinePath}`);
+  }
+  return { ok: failedScenes.length === 0, exportDir, timelinePath, totalScenes: scenes.length, failedScenes };
 }
 
 if (process.argv[1] && process.argv[1].endsWith("sleep-classics-tts.mjs")) {
   const args = parseArgs();
-  runSleepClassicsTts({
+  const result = runSleepClassicsTts({
     workspaceRoot: process.cwd(),
     book: args.book,
     minutes: args.minutes,
     part: args.part,
     voiceOverride: args.voice
   });
+  if (!result.ok) process.exitCode = 1;
 }

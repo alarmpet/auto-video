@@ -2,6 +2,8 @@
 // Engine selection + click-driven per-step actions with progress polling.
 // No auto-cascade between steps (token saving).
 
+import { showToast, updateToast } from "/toast.js";
+
 const $ = id => document.getElementById(id);
 const scLog = $("scLog");
 function log(msg) {
@@ -13,6 +15,21 @@ function setLog(text) { scLog.textContent = text; }
 async function api(path, opts) {
   const res = await fetch(path, opts);
   return res.json();
+}
+
+// Brief visual "click registered" feedback + toast, independent of network round-trip.
+function flashClick(btn) {
+  if (!btn) return;
+  btn.classList.add("btn-clicked");
+  setTimeout(() => btn.classList.remove("btn-clicked"), 150);
+}
+function wireActionFeedback(btnId, toastId, title) {
+  const btn = $(btnId);
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    flashClick(btn);
+    showToast({ id: toastId, title, status: "pending" });
+  });
 }
 
 // ---- Engine bar ----
@@ -137,6 +154,7 @@ let pollTimer = null;
 function pollTask(taskId, label) {
   if (pollTimer) clearInterval(pollTimer);
   $("scTaskStatus").textContent = "running";
+  showToast({ id: taskId, title: `${label} 진행중…`, status: "running" });
   pollTimer = setInterval(async () => {
     const t = await api(`/api/actions/sc/status?id=${encodeURIComponent(taskId)}`);
     if (!t.ok) { clearInterval(pollTimer); return; }
@@ -144,7 +162,10 @@ function pollTask(taskId, label) {
     $("scTaskStatus").textContent = t.status;
     if (t.status !== "running") {
       clearInterval(pollTimer);
-      log(`${label} ${t.status === "done" ? "완료 ✅" : "실패 ❌ (code " + t.code + ")"}`);
+      const ok = t.status === "done";
+      log(`${label} ${ok ? "완료 ✅" : "실패 ❌ (code " + t.code + ")"}`);
+      updateToast(taskId, { title: `${label} ${ok ? "완료" : "실패"}`, status: ok ? "done" : "failed" });
+      if (ok && (label === "음성 합성" || label === "영상 조립")) loadAudioPreview();
     }
   }, 2000);
 }
@@ -160,7 +181,8 @@ $("scBtnScript").addEventListener("click", async () => {
     part: partNum,
     authorDeath: $("scAuthorDeath").value ? Number($("scAuthorDeath").value) : null,
     firstPub: $("scFirstPub").value ? Number($("scFirstPub").value) : null,
-    engine: $("scEngine").value
+    engine: $("scEngine").value,
+    voiceMode: $("scVoiceMode") ? $("scVoiceMode").value : "auto"
   };
   log(`대본 생성 시작: ${book} ${body.minutes}분 (엔진 ${body.engine})`);
   const r = await api("/api/actions/sc/script", {
@@ -173,14 +195,18 @@ $("scBtnScript").addEventListener("click", async () => {
 // ---- 3) 음성 ----
 $("scBtnTtsServer").addEventListener("click", async () => {
   log("Supertonic 서버 기동 요청…");
+  showToast({ id: "sc-tts-server", title: "Supertonic 서버 기동 요청…", status: "pending" });
   const r = await api("/api/actions/sc/tts-server", { method: "POST" });
   log(r.ok ? `Supertonic 기동됨 (pid ${r.pid}). /health 준비 대기.` : `실패: ${r.error}`);
+  updateToast("sc-tts-server", { title: r.ok ? `Supertonic 기동됨 (pid ${r.pid})` : `실패: ${r.error}`, status: r.ok ? "done" : "failed" });
 });
 $("scBtnTts").addEventListener("click", async () => {
   const book = $("scBook").value.trim();
+  const minutes = parseInt($("scMinutes").value, 10) || 120;
+  const part = parseInt($("scPart").value, 10) || 1;
   log("음성 합성 요청…");
   const r = await api("/api/actions/sc/tts", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book, minutes, part })
   });
   if (r.taskId) pollTask(r.taskId, "음성 합성");
   else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
@@ -189,30 +215,81 @@ $("scBtnTts").addEventListener("click", async () => {
 // ---- 4/5) 앰비언트 / 조립 ----
 $("scBtnAmbient").addEventListener("click", async () => {
   const book = $("scBook").value.trim();
+  showToast({ id: "sc-ambient", title: "앰비언트 프롬프트 요청…", status: "pending" });
   const r = await api("/api/actions/sc/ambient", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
   });
   if (r.ok && r.prompts) {
     setLog("[앰비언트 프롬프트]\n\n" + r.prompts.map((p, i) => `${i + 1}. ${p}`).join("\n"));
     log(`앰비언트 프롬프트 ${r.prompts.length}개 (외부 도구로 생성 후 풀에 배치)`);
-  } else log(r.error || JSON.stringify(r));
+    updateToast("sc-ambient", { title: `앰비언트 프롬프트 ${r.prompts.length}개 생성됨`, status: "done" });
+  } else {
+    log(r.error || JSON.stringify(r));
+    updateToast("sc-ambient", { title: r.error || "앰비언트 프롬프트 실패", status: "failed" });
+  }
 });
 $("scBtnAssemble").addEventListener("click", async () => {
   const book = $("scBook").value.trim();
+  const minutes = parseInt($("scMinutes").value, 10) || 120;
+  const part = parseInt($("scPart").value, 10) || 1;
   const r = await api("/api/actions/sc/assemble", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book })
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book, minutes, part })
   });
   if (r.taskId) pollTask(r.taskId, "영상 조립");
   else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
 });
 
-// ---- 성우 오디션 및 선택 ----
+// ---- 성우 오디션 및 선택 (컴팩트 칩 그리드) ----
+async function selectVoiceChip(v) {
+  const scope = document.querySelector('input[name="scScope"]:checked')?.value || "global";
+  const r = await api("/api/actions/sc/select-voice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ voiceId: v.voiceId, scope })
+  });
+  if (r.ok) {
+    log(`성우 선택: ${v.titleKo} (${scope === "global" ? "전역 영속" : "세션"})`);
+    await loadVoices();
+  } else {
+    log(`성우 선택 실패: ${r.error}`);
+  }
+}
+
+function renderVoiceChip(v, isSel) {
+  const chip = document.createElement("div");
+  chip.className = `voice-chip${isSel ? " selected" : ""}`;
+  chip.title = v.description;
+  const avatarColor = v.isCustom ? "#e3b341" : (v.gender === "male" ? "#58a6ff" : "#f778ba");
+  chip.innerHTML = `
+    <div class="avatar" style="background:${avatarColor};">${v.voiceId.replace("CUSTOM_USER_", "U")}</div>
+    <span class="label">${v.voiceId}</span>
+    ${isSel ? '<span class="check">✅</span>' : ""}
+  `;
+  chip.addEventListener("click", () => selectVoiceChip(v));
+  return chip;
+}
+
+function renderSelectedVoiceDetail(v) {
+  const box = $("scSelectedVoiceDetail");
+  if (!box || !v) return;
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;">
+      <strong style="font-size:12px;color:${v.gender === "male" ? "#58a6ff" : "#f778ba"};">${v.titleKo} (${v.voiceId})</strong>
+      <span class="badge good" style="font-size:10px;">선택됨</span>
+    </div>
+    <p class="muted" style="margin:4px 0;font-size:11px;">${v.description}</p>
+    <audio controls preload="none" src="/api/actions/sc/voice-sample?voice=${v.voiceId}" style="height:26px;width:100%;"></audio>
+  `;
+}
+
 async function loadVoices() {
   const data = await api("/api/actions/sc/voices");
   if (!data.ok || !data.voices) return;
 
   const currentBadge = $("scCurrentVoiceBadge");
   if (currentBadge) currentBadge.textContent = data.selectedVoice;
+  const summaryBadge = $("scVoiceSummaryBadge");
+  if (summaryBadge) summaryBadge.textContent = data.selectedVoice;
 
   const maleBox = $("scMaleVoiceList");
   const femaleBox = $("scFemaleVoiceList");
@@ -224,58 +301,27 @@ async function loadVoices() {
   femaleBox.innerHTML = "";
   if (customList) customList.innerHTML = "";
   let hasCustom = false;
+  let selectedVoice = null;
 
   for (const v of data.voices) {
-    const card = document.createElement("div");
     const isSel = v.voiceId === data.selectedVoice;
-    card.style.cssText = `padding:8px;border:1px solid ${isSel ? "#3fb950" : "#2a3550"};border-radius:6px;background:${isSel ? "rgba(63,185,80,0.08)" : "#161b22"};display:grid;gap:4px;`;
-
-    const titleColor = v.isCustom ? "#e3b341" : (v.gender === "male" ? "#58a6ff" : "#f778ba");
-    card.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;">
-        <span style="font-weight:bold;font-size:12px;color:${titleColor};">${v.titleKo}</span>
-        ${isSel ? '<span class="badge good" style="font-size:10px;">선택됨</span>' : ''}
-      </div>
-      <p style="margin:2px 0;font-size:11px;" class="muted">${v.description}</p>
-      <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
-        <audio controls preload="none" src="/api/actions/sc/voice-sample?voice=${v.voiceId}" style="height:24px;flex:1;max-width:180px;"></audio>
-        <button type="button" class="${isSel ? 'primary' : 'secondary'}" style="font-size:11px;padding:2px 8px;" ${isSel ? 'disabled' : ''}>
-          ${isSel ? '메인 성우' : '성우 선택'}
-        </button>
-      </div>
-    `;
-
-    const selectBtn = card.querySelector("button");
-    if (!isSel) {
-      selectBtn.addEventListener("click", async () => {
-        const scope = document.querySelector('input[name="scScope"]:checked')?.value || "global";
-        const r = await api("/api/actions/sc/select-voice", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ voiceId: v.voiceId, scope })
-        });
-        if (r.ok) {
-          log(`성우 선택: ${v.titleKo} (${scope === "global" ? "전역 영속" : "세션"})`);
-          await loadVoices();
-        } else {
-          log(`성우 선택 실패: ${r.error}`);
-        }
-      });
-    }
+    if (isSel) selectedVoice = v;
+    const chip = renderVoiceChip(v, isSel);
 
     if (v.isCustom) {
-      if (customList) customList.appendChild(card);
+      if (customList) customList.appendChild(chip);
       hasCustom = true;
     } else if (v.gender === "male") {
-      maleBox.appendChild(card);
+      maleBox.appendChild(chip);
     } else {
-      femaleBox.appendChild(card);
+      femaleBox.appendChild(chip);
     }
   }
 
   if (customBox) {
     customBox.style.display = hasCustom ? "block" : "none";
   }
+  renderSelectedVoiceDetail(selectedVoice);
 }
 
 // ---- 6) 🚀 YouTube SEO & 마케팅 메타데이터 ----
@@ -290,6 +336,7 @@ $("scBtnSeo").addEventListener("click", async () => {
   }
 
   log(`YouTube SEO 메타데이터 생성 요청 중… (${book}, ${minutes}분, Part ${part})`);
+  showToast({ id: "sc-seo", title: "SEO 메타데이터 생성 요청…", status: "pending" });
 
   const d = await api("/api/actions/sc/seo", {
     method: "POST",
@@ -299,6 +346,7 @@ $("scBtnSeo").addEventListener("click", async () => {
 
   if (!d.ok || !d.metadata) {
     log(`SEO 메타데이터 생성 실패: ${d.error || "오류 발생"}`);
+    updateToast("sc-seo", { title: d.error || "SEO 메타데이터 생성 실패", status: "failed" });
     return;
   }
 
@@ -341,6 +389,7 @@ $("scBtnSeo").addEventListener("click", async () => {
   $("scSeoHashtags").value = (meta.hashtags || []).join(" ");
 
   log(`YouTube SEO 메타데이터 생성 완료! (캐시여부: ${d.cached ? "히트" : "신규"})`);
+  updateToast("sc-seo", { title: "SEO 메타데이터 생성 완료", status: "done" });
 });
 
 // Copy Handlers
@@ -359,7 +408,135 @@ $("scCopyHashtagsBtn").addEventListener("click", () => {
   log("상단 해시태그 복사 완료!");
 });
 
+// ---- 📜 대본 미리보기 모달 ----
+let currentScriptText = "";
+$("scBtnViewScript").addEventListener("click", async () => {
+  const book = $("scBook").value.trim();
+  const minutes = parseInt($("scMinutes").value, 10) || 120;
+  const part = parseInt($("scPart").value, 10) || 1;
+  if (!book) {
+    alert("도서를 먼저 선택하거나 도서 ID를 입력하세요.");
+    return;
+  }
+  showToast({ id: "sc-view-script", title: "대본 불러오는 중…", status: "pending" });
+  const r = await api(`/api/actions/sc/script-text?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}`);
+  if (!r.ok) {
+    log(`대본 보기 실패: ${r.error}`);
+    updateToast("sc-view-script", { title: `대본 없음 — 먼저 대본 생성`, status: "failed" });
+    return;
+  }
+  updateToast("sc-view-script", { title: "대본 로드됨", status: "done" });
+  currentScriptText = r.text;
+  $("scScriptMeta").textContent = `(${r.charCount.toLocaleString()}자 · 약 ${r.estMinutes}분)`;
+  $("scScriptModalText").textContent = r.text;
+  $("scScriptModal").classList.remove("hidden");
+});
+$("scScriptModalClose").addEventListener("click", () => $("scScriptModal").classList.add("hidden"));
+$("scScriptModal").addEventListener("click", e => {
+  if (e.target.id === "scScriptModal") $("scScriptModal").classList.add("hidden");
+});
+$("scScriptCopyBtn").addEventListener("click", () => {
+  navigator.clipboard.writeText(currentScriptText);
+  log("대본 전체 복사 완료!");
+});
+$("scScriptDownloadBtn").addEventListener("click", () => {
+  const book = $("scBook").value.trim() || "script";
+  const blob = new Blob([currentScriptText], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${book}-script.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+  log("대본 다운로드 시작됨.");
+});
+
+// ---- 🎧 생성된 음성 미리듣기 (씬별 이어듣기 / 병합본 자동 전환) ----
+let audioQueue = [];
+let audioQueueIdx = 0;
+let audioIsPlaying = false;
+let preloadedNext = null;
+
+async function loadAudioPreview() {
+  const book = $("scBook").value.trim();
+  const minutes = parseInt($("scMinutes").value, 10) || 120;
+  const part = parseInt($("scPart").value, 10) || 1;
+  if (!book) return;
+
+  const r = await api(`/api/actions/sc/audio-list?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}`);
+  const box = $("scAudioPreview");
+  const player = $("scAudioPlayer");
+  if (!r.ok) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "block";
+  audioQueueIdx = 0;
+  preloadedNext = null;
+
+  if (r.mode === "merged") {
+    audioQueue = [];
+    player.src = r.audioUrl;
+    $("scAudioNowPlaying").textContent = "병합본 (조립 완료)";
+  } else {
+    audioQueue = r.scenes;
+    player.removeAttribute("src");
+    $("scAudioNowPlaying").textContent = `씬별 이어듣기 준비됨 (${audioQueue.length}개 조각)`;
+  }
+}
+
+function playQueueIndex(idx) {
+  if (idx >= audioQueue.length) {
+    audioIsPlaying = false;
+    $("scAudioPlayPause").textContent = "▶ 이어듣기";
+    $("scAudioNowPlaying").textContent = "재생 완료";
+    return;
+  }
+  const scene = audioQueue[idx];
+  const player = $("scAudioPlayer");
+  player.src = preloadedNext && preloadedNext.url === scene.audioUrl ? preloadedNext.audio.src : scene.audioUrl;
+  player.play();
+  const speakerTag = scene.speakerNameKo ? `[${scene.speakerNameKo}] ` : "";
+  $("scAudioNowPlaying").textContent = `${idx + 1}/${audioQueue.length} ${speakerTag}: ${scene.textPreview}…`;
+
+  // Preload the next scene so the transition doesn't wait on a network round-trip.
+  const next = audioQueue[idx + 1];
+  if (next) {
+    const a = new Audio(next.audioUrl);
+    a.preload = "auto";
+    preloadedNext = { url: next.audioUrl, audio: a };
+  } else {
+    preloadedNext = null;
+  }
+}
+
+$("scAudioPlayer").addEventListener("ended", () => {
+  if (audioQueue.length === 0) return; // merged mode, nothing to chain
+  audioQueueIdx += 1;
+  playQueueIndex(audioQueueIdx);
+});
+
+$("scAudioPlayPause").addEventListener("click", () => {
+  const player = $("scAudioPlayer");
+  if (audioQueue.length === 0) {
+    // merged mode: plain play/pause toggle
+    if (player.paused) { player.play(); $("scAudioPlayPause").textContent = "⏸ 일시정지"; }
+    else { player.pause(); $("scAudioPlayPause").textContent = "▶ 이어듣기"; }
+    return;
+  }
+  if (audioIsPlaying) {
+    player.pause();
+    audioIsPlaying = false;
+    $("scAudioPlayPause").textContent = "▶ 이어듣기";
+  } else {
+    audioIsPlaying = true;
+    $("scAudioPlayPause").textContent = "⏸ 일시정지";
+    playQueueIndex(audioQueueIdx);
+  }
+});
+
 loadEngines();
 loadVoices();
 fetchRecommendations();
+loadAudioPreview();
 

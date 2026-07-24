@@ -3,55 +3,135 @@
  * Deterministic scene splitting and audio timeline generation for sleep audiobooks.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+export const MAX_TTS_CHAR_LIMIT = 200;
 
-export function splitScriptIntoTtsScenes(scriptJson) {
+/** Recursively splits text into chunks <= maxChars, preferring natural boundaries. */
+function splitLongText(text, maxChars) {
+  if (text.length <= maxChars) return [text];
+
+  // 1) newline boundaries
+  const lines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  if (lines.length > 1) {
+    return lines.flatMap(line => splitLongText(line, maxChars));
+  }
+
+  // 2) clause punctuation (comma, semicolon, colon, em-dash)
+  const clauses = text.split(/(?<=[,;:—])\s*/).map(s => s.trim()).filter(Boolean);
+  if (clauses.length > 1) {
+    return clauses.flatMap(c => splitLongText(c, maxChars));
+  }
+
+  // 3) word-boundary greedy wrap (pack words up to maxChars instead of one word per chunk)
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > 1) {
+    const chunks = [];
+    let current = "";
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (candidate.length > maxChars && current) {
+        chunks.push(current);
+        current = w;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks.flatMap(c => (c.length > maxChars ? splitLongText(c, maxChars) : [c]));
+  }
+
+  // 4) last resort: no spaces/punctuation at all (e.g. long URL/token) — hard slice
+  const out = [];
+  for (let i = 0; i < text.length; i += maxChars) out.push(text.slice(i, i + maxChars));
+  return out;
+}
+
+export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIMIT, speakerData = null) {
   if (!Array.isArray(scriptJson)) return [];
   const scenes = [];
   let sceneIndex = 1;
 
+  const attributions = speakerData?.attributions || [];
+  const characters = speakerData?.characters || [];
+  const characterVoiceMap = speakerData?.characterVoiceMap || {};
+
+  const getCharName = (charId) => {
+    if (!charId || charId === "narrator") return "나레이션";
+    const c = characters.find(x => x.characterId === charId);
+    return c?.nameKo || charId;
+  };
+
   for (const item of scriptJson) {
     const text = item.text || "";
-    // Split on sentence boundaries (. ! ?) while keeping reasonable scene lengths
+    // 1) Split sentence & quote boundaries
     const sentences = text
-      .split(/(?<=[.!?])\s+/)
+      .split(/(?<=[.!?…。！？])\s+/)
       .map(s => s.trim())
       .filter(Boolean);
 
     if (sentences.length === 0) continue;
 
     for (const sent of sentences) {
-      const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
-      scenes.push({
-        sceneId,
-        segmentId: item.segmentId || "chunk",
-        chunkId: item.chunkId || "chunk",
-        text: sent
-      });
-      sceneIndex++;
+      // Split sentence into quotes vs narration parts
+      const quoteRegex = /([“"「『][^“”"」』]+[”"」』])/g;
+      const parts = sent.split(quoteRegex).filter(Boolean);
+
+      for (const part of parts) {
+        const isQuote = /^[“"「『].+[”"」』]$/.test(part);
+        let speaker = "narrator";
+
+        if (isQuote && attributions.length > 0) {
+          const cleanQuote = part.slice(1, -1).trim();
+          const attr = attributions.find(a => (a.quote && cleanQuote.includes(a.quote)) || (a.fullQuoteText === part));
+          if (attr && attr.characterId && attr.characterId !== "unknown") {
+            speaker = attr.characterId;
+          }
+        }
+
+        const voiceId = (speaker !== "narrator" && characterVoiceMap[speaker]) ? characterVoiceMap[speaker] : null;
+
+        const subChunks = splitLongText(part, maxChars);
+        subChunks.forEach((chunk, subIdx) => {
+          const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
+          scenes.push({
+            sceneId,
+            segmentId: item.segmentId || "chunk",
+            chunkId: item.chunkId || "chunk",
+            text: chunk,
+            speaker,
+            speakerNameKo: getCharName(speaker),
+            voiceId,
+            isContinuation: subIdx > 0
+          });
+          sceneIndex++;
+        });
+      }
     }
   }
 
   return scenes;
 }
 
-export function generateAudioTimeline({ scenes, silenceSec = 0.6 }) {
+export function generateAudioTimeline({ scenes, silenceSec = 0.6, continuationSilenceSec = 0.15 }) {
   if (!Array.isArray(scenes)) return [];
   let currentMs = 0;
-  const silenceMs = Math.round(silenceSec * 1000);
 
   return scenes.map((sc, idx) => {
     const durMs = Math.round((sc.durationSec || 3.0) * 1000);
     const startMs = currentMs;
     const endMs = startMs + durMs;
-    currentMs = endMs + (idx < scenes.length - 1 ? silenceMs : 0);
+    const isLast = idx === scenes.length - 1;
+    const nextIsContinuation = !isLast && scenes[idx + 1].isContinuation === true;
+    const gapSec = nextIsContinuation ? continuationSilenceSec : silenceSec;
+    currentMs = endMs + (isLast ? 0 : Math.round(gapSec * 1000));
 
     return {
       sceneId: sc.sceneId,
       segmentId: sc.segmentId,
       chunkId: sc.chunkId,
       text: sc.text,
+      speaker: sc.speaker || "narrator",
+      speakerNameKo: sc.speakerNameKo || "나레이션",
+      voiceId: sc.voiceId || null,
       startMs,
       endMs,
       durationMs: durMs,

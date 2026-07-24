@@ -74,7 +74,17 @@
             <label style="flex:1;">저자사망 <input id="scAuthorDeath" placeholder="1817" /></label>
             <label style="flex:1;">초판 <input id="scFirstPub" placeholder="1813" /></label>
           </div>
-          <button type="button" id="scBtnScript">📜 대본 생성 실행</button>
+          <label>성우 모드
+            <select id="scVoiceMode">
+              <option value="auto" selected>🤖 자동 추천 (대사 8%↑ 다중 성우)</option>
+              <option value="single">🎙️ 단일 내레이터 (1인 낭독)</option>
+              <option value="multi">🎭 다중 성우 (화자분리 성우극)</option>
+            </select>
+          </label>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="scBtnScript" style="flex:1;">📜 대본 생성 실행</button>
+            <button type="button" id="scBtnViewScript" class="secondary">👁 대본 보기</button>
+          </div>
         </div>
       </div>
 
@@ -88,6 +98,13 @@
         <p class="muted" style="font-size:12px;">서버가 꺼져 있으면 먼저 기동. 토큰 0 (로컬 TTS).</p>
         <div style="margin-top:8px;padding-top:6px;border-top:1px solid #223;">
           <span class="muted" style="font-size:11px;">현재 선택 성우: <strong id="scCurrentVoiceBadge" style="color:#58a6ff;">M1</strong></span>
+        </div>
+        <div id="scAudioPreview" style="margin-top:8px;padding-top:6px;border-top:1px solid #223;display:none;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" id="scAudioPlayPause" class="secondary" style="font-size:11px;padding:2px 8px;">▶ 이어듣기</button>
+            <span id="scAudioNowPlaying" class="muted" style="font-size:11px;"></span>
+          </div>
+          <audio id="scAudioPlayer" style="width:100%;margin-top:6px;" controls></audio>
         </div>
       </div>
 
@@ -158,11 +175,11 @@
     </div>
 
     <!-- 🎤 성우 오디션 패널 (14보이스 + 내 목소리 10초 샘플 청취 및 선택) -->
-    <div class="card wide" style="margin-top:12px;">
-      <div style="display:flex;align-items:center;justify-space-between;">
-        <h3 style="margin:0;">🎤 오디오북 성우 선택 & 10초 샘플 청취 (Supertonic Voices)</h3>
-        <span class="muted" style="font-size:11px;">수면 프리셋 (속도 0.9 · 8-Step) 샘플</span>
-      </div>
+    <details class="card wide" id="scVoiceDetails" style="margin-top:12px;">
+      <summary style="cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none;">
+        <h3 style="margin:0;display:inline;">🎤 성우 선택 (현재: <span id="scVoiceSummaryBadge" style="color:#58a6ff;">M1</span>)</h3>
+        <span class="muted" style="font-size:11px;margin-left:auto;">수면 프리셋 (속도 0.9 · 8-Step) 샘플 · 클릭해 펼치기</span>
+      </summary>
 
       <!-- 🎙️ 사용자 커스텀 성우 (My Voice) -->
       <div id="scCustomVoiceBox" style="margin-top:10px;padding:8px;background:rgba(56,139,253,0.1);border:1px solid #1f6beb;border-radius:6px;display:none;">
@@ -170,25 +187,38 @@
         <div id="scCustomVoiceList" style="display:grid;gap:6px;"></div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;">
-        <!-- 남성 성우 (M1~M7) -->
-        <div>
-          <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">남성 성우 7선 (Male Narrators)</h4>
-          <div id="scMaleVoiceList" style="display:grid;gap:6px;"></div>
-        </div>
-        <!-- 여성 성우 (F1~F7) -->
-        <div>
-          <h4 style="margin:0 0 6px 0;font-size:13px;color:#f778ba;">여성 성우 7선 (Female Narrators)</h4>
-          <div id="scFemaleVoiceList" style="display:grid;gap:6px;"></div>
-        </div>
+      <div style="margin-top:10px;">
+        <h4 style="margin:0 0 4px 0;font-size:12px;color:#58a6ff;">남성 성우 7선 (Male)</h4>
+        <div id="scMaleVoiceList" class="voice-chip-row"></div>
       </div>
-    </div>
+      <div style="margin-top:10px;">
+        <h4 style="margin:0 0 4px 0;font-size:12px;color:#f778ba;">여성 성우 7선 (Female)</h4>
+        <div id="scFemaleVoiceList" class="voice-chip-row"></div>
+      </div>
+
+      <div id="scSelectedVoiceDetail" class="voice-detail-card"></div>
+    </details>
 
     <div class="card wide" style="margin-top:12px;">
       <h3>진행 로그 <span id="scTaskStatus" class="badge"></span></h3>
       <pre id="scLog" class="code" style="max-height:260px;overflow:auto;white-space:pre-wrap;">각 버튼을 눌러 단계를 실행하세요. 자동 연쇄 없음 (토큰 절약).</pre>
     </div>
   </section>
+
+  <!-- 📜 대본 미리보기 모달 -->
+  <div id="scScriptModal" class="modal-overlay hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>📜 대본 미리보기 <span id="scScriptMeta" class="muted"></span></h3>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="scScriptCopyBtn" class="secondary">📋 전체 복사</button>
+          <button type="button" id="scScriptDownloadBtn" class="secondary">📥 다운로드</button>
+          <button type="button" id="scScriptModalClose" class="secondary">✕</button>
+        </div>
+      </div>
+      <pre id="scScriptModalText" class="code-box"></pre>
+    </div>
+  </div>
 
   <script type="module" src="/sc-console.js"></script>
 

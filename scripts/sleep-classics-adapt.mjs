@@ -30,6 +30,8 @@ import { discoverLlmEngines, resolveLlmEnginePreference } from "./lib/providers/
 import { callEngineJson } from "./lib/providers/subscription-call.mjs";
 import { ingestGutenbergBook } from "./lib/yadam/corpus/ingest-gutenberg.mjs";
 import { readFileSync } from "node:fs";
+import { extractDialogueFragments } from "./lib/yadam/dialogue-extractor.mjs";
+import { assignVoicesToCharacters, recommendVoiceMode } from "./lib/yadam/character-voice-assigner.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -302,6 +304,83 @@ async function main() {
   await writeFile(join(outDir, "script.txt"), scriptText, "utf8");
   await writeFile(join(outDir, "script.json"), JSON.stringify(adapted, null, 2), "utf8");
   await writeFile(join(outDir, "qa-report.json"), JSON.stringify(qa, null, 2), "utf8");
+
+  // 6) Multi-Voice Speaker Attribution (Tier A + Tier B + Tier C)
+  const voiceMode = args["voice-mode"] || "auto"; // "auto" | "single" | "multi"
+  const fragments = extractDialogueFragments(adapted);
+  const recMode = recommendVoiceMode({ fragments, totalScriptChars: totalKoreanChars });
+
+  let runMultiVoice = false;
+  if (voiceMode === "multi") runMultiVoice = true;
+  else if (voiceMode === "auto" && recMode.recommend === "multi") runMultiVoice = true;
+
+  console.log(`[voice-mode] selected=${voiceMode} recommended=${recMode.recommend} (dialogueRatio=${recMode.dialogueRatio}, fragments=${recMode.fragmentCount})`);
+
+  if (runMultiVoice && fragments.length > 0) {
+    try {
+      const speakerPromptTpl = await readFile(join(ROOT, "prompts/sleep-classics/speaker-attribution.md"), "utf8");
+      const prompt = `${speakerPromptTpl}\n\n[대사 목록 및 문맥]\n${JSON.stringify(fragments.map(f => ({ id: f.fragmentId, quote: f.quote, before: f.contextBefore, after: f.contextAfter })), null, 2)}`;
+      
+      const SPEAKER_SCHEMA = {
+        type: "object",
+        properties: {
+          characters: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                characterId: { type: "string" },
+                nameKo: { type: "string" },
+                gender: { type: "string" },
+                tone: { type: "string" }
+              },
+              required: ["characterId", "nameKo", "gender"]
+            }
+          },
+          attributions: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                characterId: { type: "string" }
+              },
+              required: ["id", "characterId"]
+            }
+          }
+        },
+        required: ["characters", "attributions"]
+      };
+
+      const speakerRes = await adaptCached({
+        cacheKey: `speaker-attribution-part${partIndex}`,
+        model: "claude-sonnet-5",
+        prompt,
+        label: "[speaker-attribution]",
+        schema: SPEAKER_SCHEMA
+      });
+      totalCost += speakerRes.cost;
+
+      const speakerResult = JSON.parse(speakerRes.text);
+      // Map attributions with quotes
+      speakerResult.attributions = (speakerResult.attributions || []).map(attr => {
+        const frag = fragments.find(f => f.fragmentId === attr.id);
+        return { ...attr, quote: frag ? frag.quote : "", fullQuoteText: frag ? frag.fullQuoteText : "" };
+      });
+
+      const narratorVoice = hostConfig?.sleepClassics?.tts?.voice || "M1";
+      const charVoiceMap = assignVoicesToCharacters({
+        characters: speakerResult.characters || [],
+        narratorVoiceId: narratorVoice
+      });
+
+      await writeFile(join(outDir, "speaker-map.json"), JSON.stringify(speakerResult, null, 2), "utf8");
+      await writeFile(join(outDir, "character-voice-map.json"), JSON.stringify(charVoiceMap, null, 2), "utf8");
+      console.log(`[speaker-attribution] assigned ${Object.keys(charVoiceMap).length} character voices: ${JSON.stringify(charVoiceMap)}`);
+    } catch (err) {
+      console.warn(`[speaker-attribution] fallback to single narrator: ${err.message}`);
+    }
+  }
 
   const estMinutes = Math.round((totalKoreanChars / (adaptation.charsPerMinute || 270)) * 10) / 10;
   console.log(`\n[assemble] totalKoreanChars=${totalKoreanChars} estMinutes=${estMinutes} qa=${qa.verdict} cost=$${totalCost.toFixed(4)}`);
