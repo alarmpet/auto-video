@@ -81,6 +81,10 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
 
   for (let i = 0; i < scenes.length; i++) {
     const sc = scenes[i];
+    if (i === 0 || (i + 1) % 10 === 0 || i === scenes.length - 1) {
+      const pct = Math.round(((i + 1) / scenes.length) * 100);
+      console.log(`[sc-tts] Progress: ${i + 1}/${scenes.length} scenes (${pct}%) - ${sc.sceneId} (${sc.speakerNameKo || '나레이션'})`);
+    }
     if (sc.text.length > MAX_TTS_CHAR_LIMIT) {
       console.warn(`[sc-tts] ${sc.sceneId} exceeds MAX_TTS_CHAR_LIMIT (${sc.text.length} chars) — splitter bug, ONNXRuntime crash risk.`);
     }
