@@ -3,6 +3,8 @@
  * Deterministic scene splitting and audio timeline generation for sleep audiobooks.
  */
 
+import { existsSync } from "node:fs";
+
 export const MAX_TTS_CHAR_LIMIT = 200;
 
 /** Recursively splits text into chunks <= maxChars, preferring natural boundaries. */
@@ -76,12 +78,16 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
       const parts = sent.split(quoteRegex).filter(Boolean);
 
       for (const part of parts) {
-        const isQuote = /^[“"「『].+[”"」』]$/.test(part);
+        const trimmedPart = part.trim();
+        // Skip empty or quote-only whitespace chunks
+        if (!trimmedPart || !trimmedPart.replace(/[“"「『”"」』\s]/g, "")) continue;
+
+        const isQuote = /^[“"「『].+[”"」』]$/.test(trimmedPart);
         let speaker = "narrator";
 
         if (isQuote && attributions.length > 0) {
-          const cleanQuote = part.slice(1, -1).trim();
-          const attr = attributions.find(a => (a.quote && cleanQuote.includes(a.quote)) || (a.fullQuoteText === part));
+          const cleanQuote = trimmedPart.slice(1, -1).trim();
+          const attr = attributions.find(a => (a.quote && cleanQuote.includes(a.quote)) || (a.fullQuoteText === trimmedPart));
           if (attr && attr.characterId && attr.characterId !== "unknown") {
             speaker = attr.characterId;
           }
@@ -89,14 +95,17 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
 
         const voiceId = (speaker !== "narrator" && characterVoiceMap[speaker]) ? characterVoiceMap[speaker] : null;
 
-        const subChunks = splitLongText(part, maxChars);
+        const subChunks = splitLongText(trimmedPart, maxChars);
         subChunks.forEach((chunk, subIdx) => {
+          const cleanChunk = chunk.trim();
+          if (!cleanChunk || !cleanChunk.replace(/[“"「『”"」』\s]/g, "")) return;
+
           const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
           scenes.push({
             sceneId,
             segmentId: item.segmentId || "chunk",
             chunkId: item.chunkId || "chunk",
-            text: chunk,
+            text: cleanChunk,
             speaker,
             speakerNameKo: getCharName(speaker),
             voiceId,
@@ -113,14 +122,15 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
 
 export function generateAudioTimeline({ scenes, silenceSec = 0.6, continuationSilenceSec = 0.15 }) {
   if (!Array.isArray(scenes)) return [];
+  const validScenes = scenes.filter(s => s.wavPath !== null && (s.durationSec === undefined || s.durationSec > 0));
   let currentMs = 0;
 
-  return scenes.map((sc, idx) => {
+  return validScenes.map((sc, idx) => {
     const durMs = Math.round((sc.durationSec || 3.0) * 1000);
     const startMs = currentMs;
     const endMs = startMs + durMs;
-    const isLast = idx === scenes.length - 1;
-    const nextIsContinuation = !isLast && scenes[idx + 1].isContinuation === true;
+    const isLast = idx === validScenes.length - 1;
+    const nextIsContinuation = !isLast && validScenes[idx + 1].isContinuation === true;
     const gapSec = nextIsContinuation ? continuationSilenceSec : silenceSec;
     currentMs = endMs + (isLast ? 0 : Math.round(gapSec * 1000));
 
