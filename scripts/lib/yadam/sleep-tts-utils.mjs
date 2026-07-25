@@ -65,21 +65,21 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
   for (const item of scriptJson) {
     const text = item.text || "";
     // 1) Split sentence & quote boundaries
-    const sentences = text
+    const rawSentences = text
       .split(/(?<=[.!?…。！？])\s+/)
       .map(s => s.trim())
       .filter(Boolean);
 
-    if (sentences.length === 0) continue;
+    if (rawSentences.length === 0) continue;
 
-    for (const sent of sentences) {
-      // Split sentence into quotes vs narration parts
+    // First break into atomic parts (quotes vs narration)
+    const atomicParts = [];
+    for (const sent of rawSentences) {
       const quoteRegex = /([“"「『][^“”"」』]+[”"」』])/g;
       const parts = sent.split(quoteRegex).filter(Boolean);
 
       for (const part of parts) {
         const trimmedPart = part.trim();
-        // Skip empty or quote-only whitespace chunks
         if (!trimmedPart || !trimmedPart.replace(/[“"「『”"」』\s]/g, "")) continue;
 
         const isQuote = /^[“"「『].+[”"」』]$/.test(trimmedPart);
@@ -95,25 +95,59 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
 
         const voiceId = (speaker !== "narrator" && characterVoiceMap[speaker]) ? characterVoiceMap[speaker] : null;
 
+        // Split oversized single clauses if any exceeds maxChars
         const subChunks = splitLongText(trimmedPart, maxChars);
         subChunks.forEach((chunk, subIdx) => {
           const cleanChunk = chunk.trim();
           if (!cleanChunk || !cleanChunk.replace(/[“"「『”"」』\s]/g, "")) return;
-
-          const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
-          scenes.push({
-            sceneId,
-            segmentId: item.segmentId || "chunk",
-            chunkId: item.chunkId || "chunk",
-            text: cleanChunk,
-            speaker,
-            speakerNameKo: getCharName(speaker),
-            voiceId,
-            isContinuation: subIdx > 0
-          });
-          sceneIndex++;
+          atomicParts.push({ text: cleanChunk, speaker, voiceId, isContinuation: subIdx > 0 });
         });
       }
+    }
+
+    // Pack consecutive atomic parts belonging to the same speaker up to maxChars
+    let currentPack = null;
+
+    for (const atomic of atomicParts) {
+      if (!currentPack) {
+        currentPack = { ...atomic };
+      } else if (
+        currentPack.speaker === atomic.speaker &&
+        currentPack.voiceId === atomic.voiceId &&
+        (currentPack.text.length + 1 + atomic.text.length) <= maxChars &&
+        !atomic.isContinuation
+      ) {
+        currentPack.text += " " + atomic.text;
+      } else {
+        const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
+        scenes.push({
+          sceneId,
+          segmentId: item.segmentId || "chunk",
+          chunkId: item.chunkId || "chunk",
+          text: currentPack.text,
+          speaker: currentPack.speaker,
+          speakerNameKo: getCharName(currentPack.speaker),
+          voiceId: currentPack.voiceId,
+          isContinuation: currentPack.isContinuation || false
+        });
+        sceneIndex++;
+        currentPack = { ...atomic };
+      }
+    }
+
+    if (currentPack) {
+      const sceneId = `scene-${String(sceneIndex).padStart(4, "0")}`;
+      scenes.push({
+        sceneId,
+        segmentId: item.segmentId || "chunk",
+        chunkId: item.chunkId || "chunk",
+        text: currentPack.text,
+        speaker: currentPack.speaker,
+        speakerNameKo: getCharName(currentPack.speaker),
+        voiceId: currentPack.voiceId,
+        isContinuation: currentPack.isContinuation || false
+      });
+      sceneIndex++;
     }
   }
 
