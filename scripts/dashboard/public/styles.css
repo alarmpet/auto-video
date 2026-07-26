@@ -313,3 +313,17 @@ button.btn-clicked { filter: brightness(1.3); transform: scale(0.97); }
 .acc-head { font-weight: 600; font-size: 0.85rem; color: var(--accent); margin-bottom: 0.3rem; display: flex; justify-content: space-between; }
 .acc-prompt { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; color: #c0d3e8; background: #06090d; padding: 0.5rem; border-radius: 6px; }
 
+
+/* Chapter image slot grid */
+.sc-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-top: 8px; max-height: 260px; overflow: auto; }
+.sc-image-slot {
+  position: relative; border: 1px solid var(--border); border-radius: 6px;
+  overflow: hidden; background: var(--panel); cursor: pointer; aspect-ratio: 16 / 9;
+}
+.sc-image-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sc-image-slot.pending { display: flex; align-items: center; justify-content: center; border-style: dashed; }
+.sc-image-slot .slot-label {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.6rem; padding: 1px 3px;
+}
+.sc-image-slot.selected { outline: 2px solid var(--accent); }

@@ -43,7 +43,11 @@ import {
   pipelineStatus,
   readRunEstimate,
   startDryRun,
-  buildAudioPreview
+  buildAudioPreview,
+  startImagePrompts,
+  startImageGenerate,
+  listChapterImages,
+  resolveChapterImagePath
 } from "./lib/dashboard/sc-console.mjs";
 import { resolveSamplePath, VOICE_WHITELIST } from "./lib/yadam/voice-samples.mjs";
 
@@ -594,6 +598,48 @@ const server = createServer(async (req, res) => {
         seconds: Number(body.seconds) || 90
       });
       return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (path === "/api/actions/sc/image-prompts" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book required" });
+      return sendJson(res, 200, startImagePrompts({
+        workspaceRoot, book: body.book, minutes: body.minutes || 120, part: body.part || 1,
+        holdSeconds: body.holdSeconds || null
+      }));
+    }
+
+    if (path === "/api/actions/sc/image-generate" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book required" });
+      return sendJson(res, 200, startImageGenerate({
+        workspaceRoot, book: body.book, minutes: body.minutes || 120, part: body.part || 1,
+        only: Array.isArray(body.only) ? body.only : null
+      }));
+    }
+
+    if (path === "/api/actions/sc/image-list" && method === "GET") {
+      const book = url.searchParams.get("book");
+      if (!book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      return sendJson(res, 200, listChapterImages({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/image-file" && method === "GET") {
+      const book = url.searchParams.get("book");
+      const slotId = url.searchParams.get("slot");
+      if (!book || !slotId) return sendJson(res, 400, { ok: false, error: "book and slot required" });
+      const filePath = resolveChapterImagePath({
+        workspaceRoot, book,
+        minutes: Number(url.searchParams.get("minutes") || 120),
+        part: Number(url.searchParams.get("part") || 1),
+        slotId
+      });
+      if (!filePath) return sendJson(res, 404, { ok: false, error: "image not found" });
+      const ext = extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME[ext] || "image/png", "Cache-Control": "no-store" });
+      return res.end(readFileSync(filePath));
     }
 
     if (path === "/api/actions/sc/audio-list" && method === "GET") {

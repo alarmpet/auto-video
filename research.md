@@ -349,6 +349,48 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
 
 ---
 
+## 7.11 챕터별 맥락 이미지 파이프라인 (2026-07-26 신설)
+
+`sleep-classics` 영상은 단일 앰비언트 정지 이미지 1장을 전체 러닝타임에 반복 사용했다. 이를 **챕터 맥락에 맞는 이미지 트랙**으로 대체한다. §7.5 `static-ambient` 원칙(인물 없음 · QA 자동 패스 금지)은 그대로 유지된다.
+
+### 7.11.1 2단계 분리 (토큰 계약)
+
+| 단계 | 스크립트 | 비용 |
+|---|---|---|
+| ① 슬롯 계획 + 프롬프트 작성 | `scripts/sleep-classics-images.mjs --prompts` | **외부 토큰 0** (로컬 `gemma4:12b`) |
+| ② Flow 이미지 생성 + QA | `scripts/sleep-classics-images.mjs --generate` | Flow 계정 페이싱 종속 |
+
+자동 연쇄 없음 — 콘솔에서 각각 별도 버튼이다.
+
+### 7.11.2 결정적 슬롯 계획 (`chapter-image-planner.mjs`)
+
+- `audio-timeline.json`을 챕터(`chunkId`) 단위로 묶고, 챕터마다 `ceil(챕터길이 / imageHoldSeconds)`장을 배정한다 (`imageHoldSeconds` 기본 **150초** — 저자극 수면 시청 페이싱).
+- **하나의 이미지는 두 챕터에 걸치지 않으며**, 슬롯은 챕터 내부를 빈틈없이 타일링한다. 조립기가 이미지 전환을 자막·오디오와 **동일한 시계**에 정렬할 수 있어야 하기 때문이다.
+- 각 슬롯은 그 구간에 실제로 낭독되는 텍스트(최대 600자)를 발췌로 보유한다. 동일 타임라인 → 항상 동일 계획.
+- 실측: gutenberg-103 (108.9분) → **52슬롯**.
+
+### 7.11.3 로컬 프롬프트 변환 (외부 토큰 0)
+
+- `ollama.baseUrl`의 `visionModel`(기본 `gemma4:12b`)에 `temperature: 0`, 고정 seed로 슬롯당 1회 호출. 실측 **52슬롯 207초**, 재실행 시 발췌 해시가 같으면 **0초 재사용**.
+- 시스템 프롬프트는 **배경만** 묘사하도록 강제한다: 장소·시간대·날씨·계절·광원·소품. 줄거리 요약 금지, **인물·글자·로고 금지**.
+- `sanitizeImagePrompt`가 모델 출력을 신뢰하지 않고 후처리한다: 잡담 접두/접미 제거, 따옴표 제거, **인물 명사 제거**, 길이 상한, 공용 스타일 접미사 1회 부착. 살릴 수 없으면 `null`을 반환해 해당 슬롯을 실패로 남긴다(가짜 프롬프트 금지).
+
+### 7.11.4 static-ambient 체크리스트 (§7.5 준수 — 자동 패스 아님)
+
+`runStaticAmbientChecklist`가 실제로 검사한다: `slots_present` · `file_exists` · `format` · `min_resolution`(1280×720 이상) · `timeline_coverage`(전 구간 커버, 허용 오차 1초). 리포트는 `image-qa-report.json`에 `gateType: "static-ambient-checklist"`, `passedChecks[]`, `failedChecks[]`, `failures[]`로 기록되며, **실패 시 IMAGES 실패**로 처리한다.
+
+### 7.11.5 조립 (`sleep-classics-assemble.mjs`)
+
+- `chapter-image-manifest.json`이 있고 QA를 통과했으며 모든 슬롯에 파일이 있을 때만 이미지 트랙을 사용한다. 하나라도 어긋나면 **기존 단일 앰비언트 이미지로 폴백**한다(검은 화면 구간이 생기는 영상을 내보내는 것보다 낫다). 결과는 `visualMode: "chapter-images" | "ambient-still" | "solid-colour"`으로 보고된다.
+- 슬롯마다 무음 세그먼트를 개별 렌더링한 뒤 `-c copy`로 이어붙인다. 50장짜리 2시간 영상을 단일 `filter_complex`로 처리하지 않기 위함이다.
+- 켄번스(zoompan)는 **사용하지 않는다.** 정지 이미지 + 1초 페이드 인/아웃이 저자극 수면 포맷에 더 적합하고, 수 시간 분량에서 인코딩 비용도 훨씬 낮다.
+
+### 7.11.6 산출물
+
+`image-plan.json` (슬롯 + 프롬프트 + 발췌 해시) · `images/<slotId>.png` · `chapter-image-manifest.json` · `image-qa-report.json` · `video-segments/`.
+
+---
+
 ## 8. 개발자/에이전트 지침 및 변경 가이드 (Maintainer Instructions)
 
 1. **문서 동기화 의무 (Mandatory Document Update):**

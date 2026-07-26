@@ -129,14 +129,20 @@
         </div>
       </div>
 
-      <!-- 4/5) 앰비언트 & 조립 -->
+      <!-- 4/5) 챕터 이미지 & 조립 -->
       <div class="card">
-        <h3>④⑤ 🖼 앰비언트 / 🎬 조립</h3>
+        <h3>④⑤ 🖼 챕터 이미지 / 🎬 조립</h3>
         <div class="row-actions">
-          <button type="button" id="scBtnAmbient" class="secondary">🖼 앰비언트 프롬프트</button>
+          <button type="button" id="scBtnImagePrompts" class="secondary" title="대본 맥락을 로컬 gemma4:12b로 영어 이미지 프롬프트로 변환합니다. 외부 토큰 0.">✍ 프롬프트 생성 (로컬·무료)</button>
+          <button type="button" id="scBtnImageGenerate" class="secondary" title="이미지가 없는 슬롯만 Google Flow로 생성합니다.">🖼 Flow 이미지 생성</button>
           <button type="button" id="scBtnAssemble" class="secondary">🎬 영상 조립</button>
         </div>
-        <p class="muted" style="font-size:12px;">이미지 생성은 외부 도구. 조립은 ffmpeg (토큰 0).</p>
+        <p class="muted" style="font-size:12px;">
+          프롬프트는 로컬 모델(토큰 0), 이미지는 Flow 계정 페이싱을 따릅니다. 조립은 ffmpeg (토큰 0).
+          <button type="button" id="scBtnAmbient" class="secondary" style="padding:1px 6px;font-size:10px;">고정 앰비언트 프롬프트</button>
+        </p>
+        <div id="scImageStatus" class="muted" style="font-size:11px;margin-top:6px;"></div>
+        <div id="scImageGrid" class="sc-image-grid"></div>
       </div>
     </div>
 

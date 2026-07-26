@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
+import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
 
 test("formatSrtTimestamp formats milliseconds into HH:MM:SS,mmm string", () => {
   assert.equal(formatSrtTimestamp(0), "00:00:00,000");
@@ -109,4 +109,69 @@ test("buildAudioConcatPlan returns an empty plan for an empty timeline", () => {
   const plan = buildAudioConcatPlan([]);
   assert.deepEqual(plan.entries, []);
   assert.equal(plan.expectedDurationMs, 0);
+});
+
+// ---- chapter image track (M7) ----
+// Assembly used to loop one ambient still for the entire runtime. With a chapter image
+// manifest it builds a segment per slot instead; the segments must tile the narration
+// exactly or the video and the audio drift apart just like the captions used to.
+
+test("buildImageTrackPlan turns manifest slots into contiguous segments", () => {
+  const plan = buildImageTrackPlan({
+    slots: [
+      { slotId: "img-0001", startMs: 0, endMs: 150_000, imagePath: "/a/1.png" },
+      { slotId: "img-0002", startMs: 150_000, endMs: 300_000, imagePath: "/a/2.png" }
+    ],
+    totalDurationMs: 300_000
+  });
+
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.segments.map(s => s.durationSec), [150, 150]);
+  assert.equal(plan.segments[0].imagePath, "/a/1.png");
+  assert.equal(plan.totalDurationSec, 300);
+});
+
+test("buildImageTrackPlan stretches the last segment to cover the full narration", () => {
+  // The narration can run a beat past the last slot; the screen must not go black.
+  const plan = buildImageTrackPlan({
+    slots: [{ slotId: "img-0001", startMs: 0, endMs: 100_000, imagePath: "/a/1.png" }],
+    totalDurationMs: 120_000
+  });
+
+  assert.equal(plan.segments.length, 1);
+  assert.equal(plan.segments[0].durationSec, 120);
+  assert.equal(plan.totalDurationSec, 120);
+});
+
+test("buildImageTrackPlan refuses a manifest with a missing image", () => {
+  const plan = buildImageTrackPlan({
+    slots: [
+      { slotId: "img-0001", startMs: 0, endMs: 100_000, imagePath: "/a/1.png" },
+      { slotId: "img-0002", startMs: 100_000, endMs: 200_000, imagePath: null }
+    ],
+    totalDurationMs: 200_000
+  });
+
+  assert.equal(plan.ok, false);
+  assert.match(plan.error, /img-0002/);
+});
+
+test("buildImageTrackPlan refuses an empty manifest so assembly falls back to the single still", () => {
+  const plan = buildImageTrackPlan({ slots: [], totalDurationMs: 200_000 });
+  assert.equal(plan.ok, false);
+});
+
+test("buildImageTrackPlan drops zero-length slots rather than emitting an empty segment", () => {
+  const plan = buildImageTrackPlan({
+    slots: [
+      { slotId: "img-0001", startMs: 0, endMs: 100_000, imagePath: "/a/1.png" },
+      { slotId: "img-0002", startMs: 100_000, endMs: 100_000, imagePath: "/a/2.png" },
+      { slotId: "img-0003", startMs: 100_000, endMs: 200_000, imagePath: "/a/3.png" }
+    ],
+    totalDurationMs: 200_000
+  });
+
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.segments.map(s => s.slotId), ["img-0001", "img-0003"]);
+  assert.equal(plan.totalDurationSec, 200);
 });

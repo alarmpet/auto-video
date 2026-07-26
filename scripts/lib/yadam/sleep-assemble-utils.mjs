@@ -105,3 +105,50 @@ export function buildAudioConcatPlan(timeline, { fileExists = () => true } = {})
 export function escapeSrtPathForFfmpeg(srtPath) {
   return String(srtPath).replace(/\\/g, "/").replace(/:/g, "\\:");
 }
+
+/**
+ * Turns a chapter-image manifest into the ordered video segments to render.
+ *
+ * Each slot becomes one segment held for exactly the stretch of narration it was planned
+ * against, so the picture changes on the same clock the captions and audio use. The final
+ * segment is stretched to the full narration length so the screen never goes black if the
+ * audio runs a beat past the last slot.
+ *
+ * Returns `{ ok: false }` — never a partial track — when the manifest cannot cover the
+ * video; the caller then falls back to the single ambient still.
+ */
+export function buildImageTrackPlan({ slots, totalDurationMs, minSegmentMs = 500 }) {
+  const list = Array.isArray(slots) ? slots : [];
+  if (list.length === 0) {
+    return { ok: false, error: "이미지 슬롯이 없습니다." };
+  }
+
+  const missing = list.find(s => !s.imagePath);
+  if (missing) {
+    return { ok: false, error: `${missing.slotId} 슬롯에 이미지가 없습니다.` };
+  }
+
+  const ordered = [...list].sort((a, b) => (a.startMs || 0) - (b.startMs || 0));
+  const usable = ordered.filter(s => (s.endMs || 0) - (s.startMs || 0) >= minSegmentMs);
+  if (usable.length === 0) {
+    return { ok: false, error: "길이가 있는 이미지 슬롯이 없습니다." };
+  }
+
+  const totalMs = Math.max(totalDurationMs || 0, usable[usable.length - 1].endMs || 0);
+  const segments = usable.map((slot, i) => {
+    const startMs = slot.startMs || 0;
+    const endMs = i === usable.length - 1 ? totalMs : (usable[i + 1].startMs || slot.endMs);
+    return {
+      slotId: slot.slotId,
+      imagePath: slot.imagePath,
+      startMs,
+      durationSec: Math.round(((endMs - startMs) / 1000) * 1000) / 1000
+    };
+  });
+
+  return {
+    ok: true,
+    segments,
+    totalDurationSec: Math.round((totalMs / 1000) * 1000) / 1000
+  };
+}

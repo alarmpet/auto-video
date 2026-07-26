@@ -341,6 +341,66 @@ export function startScript({ workspaceRoot, book, minutes = 120, part = 1, auth
   });
 }
 
+/**
+ * Chapter images, phase 1: plan slots from the audio timeline and write an English prompt
+ * for each with the LOCAL Ollama model. No external tokens, so this is safe to re-run.
+ */
+export function startImagePrompts({ workspaceRoot, book, minutes = 120, part = 1, holdSeconds }) {
+  const argv = [
+    "scripts/sleep-classics-images.mjs",
+    "--book", String(book), "--minutes", String(minutes), "--part", String(part), "--prompts"
+  ];
+  if (holdSeconds) argv.push("--hold", String(holdSeconds));
+  return startTask({ name: "sc-image-prompts", argv, cwd: workspaceRoot, meta: { book, minutes, part } });
+}
+
+/** Chapter images, phase 2: send prompts without an image to Flow, then run the QA gate. */
+export function startImageGenerate({ workspaceRoot, book, minutes = 120, part = 1, only = null }) {
+  const argv = [
+    "scripts/sleep-classics-images.mjs",
+    "--book", String(book), "--minutes", String(minutes), "--part", String(part), "--generate"
+  ];
+  if (Array.isArray(only) && only.length > 0) argv.push("--only", only.join(","));
+  return startTask({ name: "sc-image-generate", argv, cwd: workspaceRoot, meta: { book, minutes, part, only } });
+}
+
+/** The planned image slots with their prompts and current render state, for the UI grid. */
+export function listChapterImages({ workspaceRoot, book, minutes = 120, part = 1 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const plan = readJsonIfPresent(join(dir, "image-plan.json"));
+  if (!plan) return { ok: false, error: "image-plan.json 없음 — 먼저 프롬프트를 생성하세요." };
+  const qa = readJsonIfPresent(join(dir, "image-qa-report.json"));
+
+  return {
+    ok: true,
+    holdSeconds: plan.holdSeconds,
+    model: plan.model,
+    qa: qa ? { ok: qa.ok, gateType: qa.gateType, failures: qa.failures } : null,
+    slots: (plan.slots || []).map(s => ({
+      slotId: s.slotId,
+      chunkId: s.chunkId,
+      startMs: s.startMs,
+      endMs: s.endMs,
+      prompt: s.prompt || null,
+      hasImage: Boolean(s.imagePath && existsSync(s.imagePath)),
+      imageUrl: s.imagePath && existsSync(s.imagePath)
+        ? `/api/actions/sc/image-file?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}&slot=${encodeURIComponent(s.slotId)}`
+        : null
+    }))
+  };
+}
+
+/** Resolves a slot's rendered image inside the job dir (sandboxed by slotId lookup). */
+export function resolveChapterImagePath({ workspaceRoot, book, minutes = 120, part = 1, slotId }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const plan = readJsonIfPresent(join(dir, "image-plan.json"));
+  const slot = (plan?.slots || []).find(s => s.slotId === slotId);
+  if (!slot?.imagePath || !existsSync(slot.imagePath)) return null;
+  // Only ever serve a path the plan itself recorded, and only from inside the job dir.
+  const real = resolve(slot.imagePath);
+  return real.startsWith(resolve(dir)) ? real : null;
+}
+
 /** Curated sleep-ambient image prompts (token 0). Neutral style, no persons/trademarks. */
 export function ambientPrompts() {
   const style = "cinematic, soft focus, muted low-contrast palette, gentle grain, calm nighttime mood, no people, no text, 16:9";

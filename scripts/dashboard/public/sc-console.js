@@ -272,6 +272,7 @@ function pollTask(taskId, label) {
       refreshSteps();
       if (ok && (label === "음성 합성" || label === "영상 조립")) loadAudioPreview();
       if (ok && label === "사전 견적") showEstimate();
+      if (ok && label.startsWith("이미지") || ok && label.startsWith("Flow")) loadChapterImages();
     }
   }, 2000);
 }
@@ -716,6 +717,7 @@ for (const id of ["scBook", "scMinutes", "scPart"]) {
   $(id).addEventListener("change", () => {
     refreshSteps();
     loadAudioPreview();
+    loadChapterImages();
     $("scEstimateBox").style.display = "none";
   });
 }
@@ -726,3 +728,74 @@ fetchRecommendations();
 loadAudioPreview();
 refreshSteps();
 
+
+// ---- ④ 챕터별 맥락 이미지 ----
+// Prompts are written by the LOCAL model (zero external tokens); only the render step
+// costs anything, and it is a separate click.
+const selectedImageSlots = new Set();
+
+async function loadChapterImages() {
+  const { book, minutes, part } = currentJob();
+  const grid = $("scImageGrid");
+  const status = $("scImageStatus");
+  if (!book) { grid.innerHTML = ""; status.textContent = ""; return; }
+
+  const d = await api(`/api/actions/sc/image-list?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}`);
+  grid.innerHTML = "";
+  if (!d.ok) {
+    status.textContent = d.error;
+    return;
+  }
+
+  const withImage = d.slots.filter(s => s.hasImage).length;
+  const withPrompt = d.slots.filter(s => s.prompt).length;
+  const qaNote = d.qa ? (d.qa.ok ? " · QA 통과 ✅" : ` · QA 실패 ${d.qa.failures.length}건 ⚠️`) : "";
+  status.textContent = `슬롯 ${d.slots.length}개 (${d.holdSeconds}초마다 전환) · 프롬프트 ${withPrompt} · 이미지 ${withImage}${qaNote}`;
+
+  for (const slot of d.slots) {
+    const cell = document.createElement("div");
+    cell.className = `sc-image-slot${slot.hasImage ? "" : " pending"}${selectedImageSlots.has(slot.slotId) ? " selected" : ""}`;
+    const mins = (slot.startMs / 60000).toFixed(0);
+    cell.title = `${slot.slotId} · ${mins}분\n${slot.prompt || "(프롬프트 없음)"}`;
+    cell.innerHTML = slot.hasImage
+      ? `<img src="${slot.imageUrl}" alt="${slot.slotId}" loading="lazy" /><span class="slot-label">${mins}분</span>`
+      : `<span class="muted" style="font-size:0.6rem;">${slot.prompt ? "대기" : "—"}</span><span class="slot-label">${mins}분</span>`;
+    // Click to mark for regeneration; the Flow step then only re-renders what is marked.
+    cell.addEventListener("click", () => {
+      if (selectedImageSlots.has(slot.slotId)) selectedImageSlots.delete(slot.slotId);
+      else selectedImageSlots.add(slot.slotId);
+      cell.classList.toggle("selected");
+      log(selectedImageSlots.size > 0
+        ? `재생성 대상 ${selectedImageSlots.size}개 선택됨 (선택 없이 실행하면 이미지가 없는 슬롯만 생성).`
+        : "재생성 선택 해제 — 이미지가 없는 슬롯만 생성됩니다.");
+    });
+    grid.appendChild(cell);
+  }
+}
+
+$("scBtnImagePrompts").addEventListener("click", async () => {
+  const { book, minutes, part } = currentJob();
+  if (!book) { showToast({ id: "sc-img-p", title: "도서를 먼저 선택하세요", status: "failed" }); return; }
+  log("챕터 이미지 프롬프트 생성 요청… (로컬 모델, 외부 토큰 0)");
+  const r = await api("/api/actions/sc/image-prompts", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book, minutes, part })
+  });
+  if (r.taskId) pollTask(r.taskId, "이미지 프롬프트");
+  else log(`실패: ${r.error}`);
+});
+
+$("scBtnImageGenerate").addEventListener("click", async () => {
+  const { book, minutes, part } = currentJob();
+  if (!book) { showToast({ id: "sc-img-g", title: "도서를 먼저 선택하세요", status: "failed" }); return; }
+  const only = [...selectedImageSlots];
+  log(only.length > 0 ? `Flow 이미지 재생성 요청… (${only.length}개 슬롯)` : "Flow 이미지 생성 요청… (이미지 없는 슬롯만)");
+  const r = await api("/api/actions/sc/image-generate", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book, minutes, part, only: only.length > 0 ? only : null })
+  });
+  if (r.taskId) { selectedImageSlots.clear(); pollTask(r.taskId, "Flow 이미지 생성"); }
+  else log(`실패: ${r.error}`);
+});
+
+loadChapterImages();

@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
-import { generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan } from "./lib/yadam/sleep-assemble-utils.mjs";
+import { generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan } from "./lib/yadam/sleep-assemble-utils.mjs";
 
 /** Max tolerated difference between the rendered narration and the timeline it was planned from. */
 const DRIFT_TOLERANCE_MS = 500;
@@ -28,6 +28,52 @@ function probeWavFormat(path) {
   );
   const [sampleRate, channels] = out.trim().split(/\s+/).map(Number);
   return { sampleRate: sampleRate || 44100, channels: channels || 1 };
+}
+
+/** Video geometry for the rendered image track. */
+const VIDEO_WIDTH = 1920;
+const VIDEO_HEIGHT = 1080;
+const VIDEO_FPS = 25;
+/** Soft dip between images. Sleep viewing wants a gentle change, not a hard cut. */
+const IMAGE_FADE_SEC = 1.0;
+
+/**
+ * Renders one silent video per image slot and concatenates them into the picture track.
+ *
+ * Rendering per segment and concatenating with `-c copy` keeps the filter graph tiny —
+ * a 50-image, two-hour book would otherwise need a 50-input filter_complex. Each image is
+ * held still (no ken burns) with a slow fade in and out: lowest possible stimulus, which
+ * is the point of the format, and far cheaper to encode than zoompan over hours.
+ */
+function renderImageTrack({ segments, workDir }) {
+  mkdirSync(workDir, { recursive: true });
+  const parts = [];
+
+  segments.forEach((seg, i) => {
+    const out = join(workDir, `seg-${String(i + 1).padStart(4, "0")}.mp4`);
+    const dur = seg.durationSec;
+    const fade = Math.min(IMAGE_FADE_SEC, dur / 4);
+    const filters = [
+      `scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=increase`,
+      `crop=${VIDEO_WIDTH}:${VIDEO_HEIGHT}`,
+      `fade=t=in:st=0:d=${fade.toFixed(2)}`,
+      `fade=t=out:st=${Math.max(0, dur - fade).toFixed(2)}:d=${fade.toFixed(2)}`,
+      `setsar=1`
+    ].join(",");
+
+    execSync(
+      `ffmpeg -y -v error -loop 1 -i "${seg.imagePath}" -t ${dur.toFixed(3)} -vf "${filters}" ` +
+      `-c:v libx264 -tune stillimage -pix_fmt yuv420p -r ${VIDEO_FPS} "${out}"`,
+      { stdio: "pipe" }
+    );
+    parts.push(out);
+  });
+
+  const listPath = join(workDir, "concat.txt");
+  writeFileSync(listPath, parts.map(p => `file '${p.replace(/\\/g, "/")}'`).join("\n") + "\n", "utf8");
+  const trackPath = join(workDir, "visual-track.mp4");
+  execSync(`ffmpeg -y -v error -f concat -safe 0 -i "${listPath}" -c copy "${trackPath}"`, { stdio: "pipe" });
+  return trackPath;
 }
 
 /**
@@ -103,7 +149,13 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
   writeFileSync(srtPath, srtContent, "utf8");
   console.log(`[sc-assemble] Captions saved to ${srtPath}`);
 
-  // 3. Locate ambient background image or use fallback color
+  // 3. Prefer the per-chapter image track; fall back to a single ambient still.
+  const imageManifest = (() => {
+    const p = join(exportDir, "chapter-image-manifest.json");
+    if (!existsSync(p)) return null;
+    try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; }
+  })();
+
   const ambientDir = join(workspaceRoot, "data/sleep-classics/ambient");
   let bgImagePath = null;
   if (existsSync(ambientDir)) {
@@ -163,20 +215,47 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
   const escapedSrtPath = escapeSrtPathForFfmpeg(srtPath);
   const subtitleFilter = `subtitles='${escapedSrtPath}':force_style='FontName=Malgun Gothic,FontSize=20,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=1,Outline=1'`;
 
+  let visualMode = "ambient-still";
   try {
+    let videoTrackPath = null;
+
+    // Per-chapter images: only used when the manifest passed the static-ambient
+    // checklist and every planned slot has a real file. Anything less falls back to the
+    // single still rather than shipping a video with black stretches.
+    if (imageManifest) {
+      if (imageManifest.qaOk === false) {
+        console.warn(`[sc-assemble] 챕터 이미지 QA 실패 상태 — 단일 앰비언트 이미지로 대체합니다.`);
+      } else {
+        const trackPlan = buildImageTrackPlan({
+          slots: imageManifest.slots,
+          totalDurationMs: plan.expectedDurationMs
+        });
+        if (!trackPlan.ok) {
+          console.warn(`[sc-assemble] 챕터 이미지 트랙 사용 불가 (${trackPlan.error}) — 단일 앰비언트 이미지로 대체합니다.`);
+        } else {
+          videoTrackPath = renderImageTrack({ segments: trackPlan.segments, workDir: join(exportDir, "video-segments") });
+          visualMode = "chapter-images";
+          console.log(`[sc-assemble] 챕터 이미지 트랙 렌더 완료: ${trackPlan.segments.length}장 · ${(trackPlan.totalDurationSec / 60).toFixed(1)}분`);
+        }
+      }
+    }
+
     let cmd = "";
-    if (bgImagePath && existsSync(bgImagePath)) {
+    if (videoTrackPath) {
+      cmd = `ffmpeg -y -i "${videoTrackPath}" -i "${fullAudioWav}" -vf "${subtitleFilter}" -c:v libx264 -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
+    } else if (bgImagePath && existsSync(bgImagePath)) {
       cmd = `ffmpeg -y -loop 1 -i "${bgImagePath}" -i "${fullAudioWav}" -vf "${subtitleFilter}" -c:v libx264 -tune stillimage -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
     } else {
+      visualMode = "solid-colour";
       cmd = `ffmpeg -y -f lavfi -i color=c=0x0a0a1a:s=1920x1080:r=25 -i "${fullAudioWav}" -vf "${subtitleFilter}" -c:v libx264 -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
     }
     execSync(cmd, { stdio: "pipe" });
-    console.log(`[sc-assemble] ffmpeg 미리보기 영상(자막 포함) 조립 완료: ${videoMp4Path}`);
+    console.log(`[sc-assemble] ffmpeg 미리보기 영상(자막 포함) 조립 완료 [${visualMode}]: ${videoMp4Path}`);
   } catch (err) {
     console.warn(`[sc-assemble] Video render fallback: ${err.message}`);
   }
 
-  return { ok: true, exportDir, srtPath, capcutDraftDir, videoMp4Path };
+  return { ok: true, exportDir, srtPath, capcutDraftDir, videoMp4Path, visualMode };
 }
 
 if (process.argv[1] && process.argv[1].endsWith("sleep-classics-assemble.mjs")) {
