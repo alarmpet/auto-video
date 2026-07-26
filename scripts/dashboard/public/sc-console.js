@@ -12,6 +12,43 @@ function log(msg) {
 }
 function setLog(text) { scLog.textContent = text; }
 
+function currentJob() {
+  return {
+    book: $("scBook").value.trim(),
+    minutes: parseInt($("scMinutes").value, 10) || 120,
+    part: parseInt($("scPart").value, 10) || 1
+  };
+}
+
+// ---- Step checklist ----
+// scriptStatus existed but nothing rendered it, so every button had to be clicked to
+// discover it was too early. This reads the real artifacts for the selected book/part.
+async function refreshSteps() {
+  const { book, minutes, part } = currentJob();
+  const boxes = [...document.querySelectorAll(".sc-step")];
+  if (!book) {
+    boxes.forEach(el => {
+      el.className = "sc-step";
+      el.querySelector(".mark").textContent = "⬜";
+      el.querySelector(".detail").textContent = "도서 미선택";
+    });
+    return null;
+  }
+
+  const st = await api(`/api/actions/sc/pipeline-status?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}`);
+  if (!st.ok) return null;
+
+  for (const el of boxes) {
+    const step = st.steps[el.dataset.step];
+    const isNext = st.nextStep === el.dataset.step;
+    const problem = (step.failedScenes || 0) > 0;
+    el.className = `sc-step${step.done ? " done" : ""}${isNext ? " next" : ""}${problem ? " problem" : ""}`;
+    el.querySelector(".mark").textContent = problem ? "⚠️" : step.done ? "✅" : isNext ? "▶️" : "⬜";
+    el.querySelector(".detail").textContent = step.detail;
+  }
+  return st;
+}
+
 async function api(path, opts) {
   const res = await fetch(path, opts);
   return res.json();
@@ -66,7 +103,8 @@ $("scEngine").addEventListener("change", async () => {
 
 // ---- 1) 도서 추천 ----
 let scRecOffset = 0;
-const scRecLimit = 5;
+// Page size is operator-selectable: 79 books at 5 per page was a lot of clicking.
+let scRecLimit = 10;
 
 async function fetchRecommendations() {
   const category = $("scCategorySelect").value;
@@ -122,6 +160,8 @@ async function fetchRecommendations() {
         partInput.max = String(parts);
         if (Number(partInput.value) > parts) partInput.value = "1";
         $("scPartHint").textContent = parts > 1 ? `1~${parts} 선택` : "단일 완결";
+        refreshSteps();
+        $("scEstimateBox").style.display = "none";
         if (parts > 1) {
           log(`⚠ 이 책 전체는 약 ${b.estMinutes}분이라 ${parts}개 파트로 나뉩니다. 한 번 실행하면 Part 입력란의 파트 1개(${$("scMinutes").value}분)만 생성됩니다 — 나머지는 Part를 바꿔 다시 실행하세요.`);
         }
@@ -158,6 +198,12 @@ $("scCategorySelect").addEventListener("change", () => {
   fetchRecommendations();
 });
 
+$("scRecLimitSelect").addEventListener("change", () => {
+  scRecLimit = Number($("scRecLimitSelect").value) || 10;
+  scRecOffset = 0;
+  fetchRecommendations();
+});
+
 $("scSearchInput").addEventListener("keydown", e => {
   if (e.key === "Enter") {
     scRecOffset = 0;
@@ -179,24 +225,85 @@ $("scNextBtn").addEventListener("click", () => {
 
 // ---- Task polling ----
 let pollTimer = null;
+
+/** TTS already prints `Progress: 120/431 scenes (28%)`; turn it into a bar plus an ETA. */
+function updateProgressFromLog(logTail, startedAt) {
+  const matches = [...String(logTail).matchAll(/Progress:\s*(\d+)\/(\d+)\s*scenes/g)];
+  const box = $("scProgressBox");
+  if (matches.length === 0) { box.style.display = "none"; return; }
+
+  const [, doneStr, totalStr] = matches[matches.length - 1];
+  const done = Number(doneStr);
+  const total = Number(totalStr);
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+  box.style.display = "block";
+  $("scProgressFill").style.width = `${pct}%`;
+
+  const elapsedSec = (Date.now() - startedAt) / 1000;
+  let eta = "";
+  if (done > 0 && done < total && elapsedSec > 5) {
+    const remaining = Math.round((elapsedSec / done) * (total - done));
+    eta = ` · 남은 시간 약 ${remaining >= 60 ? `${Math.round(remaining / 60)}분` : `${remaining}초`}`;
+  }
+  $("scProgressLabel").textContent = `${done}/${total} 씬 (${pct}%)${eta}`;
+}
+
 function pollTask(taskId, label) {
   if (pollTimer) clearInterval(pollTimer);
+  const startedAt = Date.now();
   $("scTaskStatus").textContent = "running";
   showToast({ id: taskId, title: `${label} 진행중…`, status: "running" });
   pollTimer = setInterval(async () => {
     const t = await api(`/api/actions/sc/status?id=${encodeURIComponent(taskId)}`);
     if (!t.ok) { clearInterval(pollTimer); return; }
+    // Preserve the reader's scroll position: only pin to the bottom when already there.
+    const wasAtBottom = scLog.scrollTop + scLog.clientHeight >= scLog.scrollHeight - 8;
     setLog(`[${label}] ${t.status}\n\n${t.logTail}`);
+    if (wasAtBottom) scLog.scrollTop = scLog.scrollHeight;
+    updateProgressFromLog(t.logTail, startedAt);
     $("scTaskStatus").textContent = t.status;
     if (t.status !== "running") {
       clearInterval(pollTimer);
       const ok = t.status === "done";
       log(`${label} ${ok ? "완료 ✅" : "실패 ❌ (code " + t.code + ")"}`);
       updateToast(taskId, { title: `${label} ${ok ? "완료" : "실패"}`, status: ok ? "done" : "failed" });
+      $("scProgressBox").style.display = "none";
+      refreshSteps();
       if (ok && (label === "음성 합성" || label === "영상 조립")) loadAudioPreview();
+      if (ok && label === "사전 견적") showEstimate();
     }
   }, 2000);
 }
+
+// ---- 사전 견적 (무료 dry run) ----
+async function showEstimate() {
+  const { book, minutes, part } = currentJob();
+  const e = await api(`/api/actions/sc/estimate?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}`);
+  const box = $("scEstimateBox");
+  box.style.display = "block";
+  if (!e.ok) { box.textContent = e.error; return; }
+  box.innerHTML = `책 전체 약 <b>${e.bookEstMinutes}분</b> → <b>${e.totalParts}파트</b> 중 <b>${e.part}파트</b> 실행 예정<br>`
+    + `이 파트 챕터 <b>${e.chaptersInPart}개</b> · 이미 캐시됨 <b>${e.cachedChapters}개</b> · 새로 생성 <b>${e.chaptersToGenerate}개</b><br>`
+    + `➜ 이번 실행의 LLM 호출: <b>${e.llmCalls}회</b>${e.introCached ? " (인트로 캐시 적중)" : " (인트로 1회 포함)"}`;
+}
+
+$("scBtnEstimate").addEventListener("click", async () => {
+  const { book, minutes, part } = currentJob();
+  if (!book) { showToast({ id: "sc-est", title: "도서를 먼저 선택하세요", status: "failed" }); return; }
+  log("사전 견적 실행 중… (PD 판정 + 챕터 분할만, LLM 호출 0회)");
+  const r = await api("/api/actions/sc/dry-run", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      book, minutes, part,
+      authorDeath: $("scAuthorDeath").value ? Number($("scAuthorDeath").value) : null,
+      firstPub: $("scFirstPub").value ? Number($("scFirstPub").value) : null,
+      engine: $("scEngine").value
+    })
+  });
+  if (r.taskId) pollTask(r.taskId, "사전 견적");
+  else log(`사전 견적 실패: ${r.error}`);
+});
 
 // ---- 2) 대본 생성 ----
 $("scBtnScript").addEventListener("click", async () => {
@@ -243,15 +350,37 @@ $("scBtnTtsServer").addEventListener("click", async () => {
   }
 });
 $("scBtnTts").addEventListener("click", async () => {
-  const book = $("scBook").value.trim();
-  const minutes = parseInt($("scMinutes").value, 10) || 120;
-  const part = parseInt($("scPart").value, 10) || 1;
-  log("음성 합성 요청…");
+  const { book, minutes, part } = currentJob();
+  const force = $("scTtsForce").checked;
+  log(force ? "음성 합성 요청… (전체 재합성)" : "음성 합성 요청… (변경된 씬만 합성)");
   const r = await api("/api/actions/sc/tts", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book, minutes, part })
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ book, minutes, part, force })
   });
   if (r.taskId) pollTask(r.taskId, "음성 합성");
   else log(r.ok ? JSON.stringify(r) : `보류: ${r.error}`);
+});
+
+// 90초 미리듣기: 성우/속도 판단을 위해 수백 개 씬 조각을 넘겨볼 필요가 없도록.
+$("scBtnPreview").addEventListener("click", async () => {
+  const { book, minutes, part } = currentJob();
+  if (!book) { showToast({ id: "sc-preview", title: "도서를 먼저 선택하세요", status: "failed" }); return; }
+  showToast({ id: "sc-preview", title: "90초 미리듣기 생성 중…", status: "running" });
+  const r = await api("/api/actions/sc/preview", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book, minutes, part, seconds: 90 })
+  });
+  if (!r.ok) {
+    log(`미리듣기 실패: ${r.error}`);
+    updateToast("sc-preview", { title: r.error, status: "failed" });
+    return;
+  }
+  audioQueue = [];
+  $("scAudioPreview").style.display = "block";
+  $("scAudioPlayer").src = r.audioUrl;
+  $("scAudioPlayer").play();
+  $("scAudioNowPlaying").textContent = `첫 90초 미리듣기 (${r.scenes}씬)`;
+  log(`90초 미리듣기 재생 (${r.scenes}씬).`);
+  updateToast("sc-preview", { title: "90초 미리듣기 재생", status: "done" });
 });
 
 // ---- 4/5) 앰비언트 / 조립 ----
@@ -379,7 +508,7 @@ $("scBtnSeo").addEventListener("click", async () => {
   const part = parseInt($("scPart").value, 10) || 1;
 
   if (!book) {
-    alert("도서를 먼저 선택하거나 도서 ID를 입력하세요.");
+    showToast({ id: "sc-seo", title: "도서를 먼저 선택하거나 도서 ID를 입력하세요", status: "failed" });
     return;
   }
 
@@ -463,7 +592,7 @@ $("scBtnViewScript").addEventListener("click", async () => {
   const minutes = parseInt($("scMinutes").value, 10) || 120;
   const part = parseInt($("scPart").value, 10) || 1;
   if (!book) {
-    alert("도서를 먼저 선택하거나 도서 ID를 입력하세요.");
+    showToast({ id: "sc-view-script", title: "도서를 먼저 선택하거나 도서 ID를 입력하세요", status: "failed" });
     return;
   }
   showToast({ id: "sc-view-script", title: "대본 불러오는 중…", status: "pending" });
@@ -583,8 +712,17 @@ $("scAudioPlayPause").addEventListener("click", () => {
   }
 });
 
+for (const id of ["scBook", "scMinutes", "scPart"]) {
+  $(id).addEventListener("change", () => {
+    refreshSteps();
+    loadAudioPreview();
+    $("scEstimateBox").style.display = "none";
+  });
+}
+
 loadEngines();
 loadVoices();
 fetchRecommendations();
 loadAudioPreview();
+refreshSteps();
 

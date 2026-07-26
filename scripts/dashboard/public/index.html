@@ -37,11 +37,23 @@
       </div>
     </div>
 
+    <!-- 진행 단계 체크리스트: 선택된 도서/분량/파트의 실제 산출물 상태 -->
+    <div id="scSteps" class="sc-steps">
+      <div class="sc-step" data-step="script"><span class="mark">⬜</span><b>① 대본</b><span class="detail muted">—</span></div>
+      <div class="sc-step" data-step="audio"><span class="mark">⬜</span><b>② 음성</b><span class="detail muted">—</span></div>
+      <div class="sc-step" data-step="assemble"><span class="mark">⬜</span><b>③ 조립</b><span class="detail muted">—</span></div>
+    </div>
+
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
       <!-- 1) 도서 추천 -->
       <div class="card">
         <h3>① 📚 도서 추천</h3>
         <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+          <select id="scRecLimitSelect" style="padding:3px 6px;font-size:12px;" title="한 페이지에 표시할 도서 수">
+            <option value="5">5권</option>
+            <option value="10" selected>10권</option>
+            <option value="20">20권</option>
+          </select>
           <select id="scCategorySelect" style="padding:3px 6px;font-size:12px;flex:1;">
             <option value="all">전체 (All)</option>
             <option value="novel">고전 소설 (Novel)</option>
@@ -53,7 +65,7 @@
           <input id="scSearchInput" placeholder="제목/저자 검색…" style="padding:3px 6px;font-size:12px;flex:1;" />
           <button type="button" id="scBtnRecommend" class="secondary" style="padding:3px 8px;">검색</button>
         </div>
-        <div id="scBookList" style="margin-top:4px;max-height:220px;overflow:auto;"></div>
+        <div id="scBookList" style="margin-top:4px;max-height:340px;overflow:auto;"></div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:4px;border-top:1px solid #223;">
           <button type="button" id="scPrevBtn" class="secondary" style="padding:2px 8px;font-size:11px;" disabled>◀ 이전</button>
           <span id="scPageInfo" class="muted" style="font-size:11px;">0 / 0 페이지</span>
@@ -83,9 +95,11 @@
             </select>
           </label>
           <div style="display:flex;gap:6px;">
+            <button type="button" id="scBtnEstimate" class="secondary" title="PD 판정 + 결정적 챕터 분할만 실행합니다. LLM 호출 0회, 비용 0.">🧮 사전 견적 (무료)</button>
             <button type="button" id="scBtnScript" style="flex:1;">📜 대본 생성 실행</button>
             <button type="button" id="scBtnViewScript" class="secondary">👁 대본 보기</button>
           </div>
+          <div id="scEstimateBox" class="muted" style="display:none;font-size:11px;padding:6px;border:1px dashed #30363d;border-radius:6px;"></div>
         </div>
       </div>
 
@@ -95,8 +109,14 @@
         <div class="row-actions">
           <button type="button" id="scBtnTtsServer" class="secondary">▶ Supertonic 기동</button>
           <button type="button" id="scBtnTts" class="secondary">🔊 음성 합성</button>
+          <button type="button" id="scBtnPreview" class="secondary" title="첫 90초만 즉석 렌더링해서 성우/속도를 확인합니다.">🎧 90초 미리듣기</button>
         </div>
-        <p class="muted" style="font-size:12px;">서버가 꺼져 있으면 먼저 기동. 토큰 0 (로컬 TTS).</p>
+        <p class="muted" style="font-size:12px;">
+          서버가 꺼져 있으면 먼저 기동 (모델을 한 번만 로드해 합성이 빨라집니다). 토큰 0 (로컬 TTS).
+          <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;" title="기본값은 재개입니다: 대본과 성우가 그대로인 씬은 기존 음성을 재사용합니다.">
+            <input type="checkbox" id="scTtsForce" /> 전체 재합성
+          </label>
+        </p>
         <div style="margin-top:8px;padding-top:6px;border-top:1px solid #223;">
           <span class="muted" style="font-size:11px;">현재 선택 성우: <strong id="scCurrentVoiceBadge" style="color:#58a6ff;">M1</strong></span>
         </div>
@@ -202,6 +222,10 @@
 
     <div class="card wide" style="margin-top:12px;">
       <h3>진행 로그 <span id="scTaskStatus" class="badge"></span></h3>
+      <div id="scProgressBox" style="display:none;margin-bottom:8px;">
+        <div class="sc-progress"><div class="sc-progress-fill" id="scProgressFill"></div></div>
+        <span id="scProgressLabel" class="muted" style="font-size:11px;"></span>
+      </div>
       <pre id="scLog" class="code" style="max-height:260px;overflow:auto;white-space:pre-wrap;">각 버튼을 눌러 단계를 실행하세요. 자동 연쇄 없음 (토큰 절약).</pre>
     </div>
   </section>

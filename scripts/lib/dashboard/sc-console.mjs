@@ -8,7 +8,7 @@
  * - Action launchers: recommend / script / tts-server / tts / ambient / assemble.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -18,6 +18,7 @@ import { getVoiceCatalog, selectVoiceNarrator, fallbackVoiceFor } from "../yadam
 import { estimateVoiceModeFromRawSource } from "../yadam/dialogue-extractor.mjs";
 import { buildPdLicenseNotice, filterForbiddenEfficacyClaims } from "../yadam/seo-prompt-template.mjs";
 import { preflightSupertonicHttp } from "../providers/supertonic-http.mjs";
+import { buildAudioConcatPlan } from "../yadam/sleep-assemble-utils.mjs";
 
 const ENGINE_IDS = ["codex-cli", "claude-cli", "grok-build-cli", "antigravity-cli"];
 
@@ -359,6 +360,86 @@ export function ambientPrompts() {
   };
 }
 
+/**
+ * Free dry run: PD clearance + deterministic chaptering only, no LLM call. Produces
+ * chapter-map.json, which readRunEstimate turns into a "what will this cost" read-out.
+ */
+export function startDryRun({ workspaceRoot, book, minutes = 120, part = 1, authorDeath, firstPub, engine }) {
+  const meta = BOOK_META[book] || {};
+  const argv = [
+    "scripts/sleep-classics-adapt.mjs",
+    "--book", String(book),
+    "--minutes", String(minutes),
+    "--part", String(Math.max(1, Number(part || 1))),
+    "--dry"
+  ];
+  const finalAuthorDeath = authorDeath != null ? authorDeath : meta.authorDeath;
+  const finalFirstPub = firstPub != null ? firstPub : meta.firstPub;
+  if (finalAuthorDeath != null) argv.push("--author-death", String(finalAuthorDeath));
+  if (finalFirstPub != null) argv.push("--first-pub", String(finalFirstPub));
+  const chosen = engine || sessionEngine || null;
+  if (chosen) argv.push("--engine", chosen);
+  return startTask({ name: "sc-dry", argv, cwd: workspaceRoot, meta: { book, minutes, part } });
+}
+
+/**
+ * Renders the opening `seconds` of narration so a voice can be judged without listening
+ * through hundreds of scene fragments. Costs one ffmpeg concat, no tokens.
+ */
+export function buildAudioPreview({ workspaceRoot, book, minutes = 120, part = 1, seconds = 90 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const timeline = readJsonIfPresent(join(dir, "audio-timeline.json"));
+  if (!Array.isArray(timeline) || timeline.length === 0) {
+    return { ok: false, error: "음성이 아직 생성되지 않았습니다." };
+  }
+
+  const limitMs = seconds * 1000;
+  const head = timeline.filter(t => (t.startMs || 0) < limitMs);
+  const plan = buildAudioConcatPlan(head, { fileExists: existsSync });
+  if (plan.entries.length === 0) {
+    return { ok: false, error: "재생 가능한 씬 오디오가 없습니다." };
+  }
+
+  const previewPath = join(dir, "preview.wav");
+  const listPath = join(dir, "audio", "preview-concat.txt");
+  const gapsDir = join(dir, "audio", ".gaps");
+  mkdirSync(gapsDir, { recursive: true });
+
+  try {
+    const first = plan.entries.find(e => e.kind === "scene").path;
+    const probe = execSync(
+      `ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels -of default=noprint_wrappers=1:nokey=1 "${first}"`,
+      { encoding: "utf8" }
+    ).trim().split(/\s+/).map(Number);
+    const sampleRate = probe[0] || 44100;
+    const channels = probe[1] || 1;
+
+    const lines = plan.entries.map(e => {
+      if (e.kind === "scene") return `file '${e.path.replace(/\\/g, "/")}'`;
+      const gapPath = join(gapsDir, `gap-${e.durationMs}ms.wav`);
+      if (!existsSync(gapPath)) {
+        execSync(
+          `ffmpeg -y -f lavfi -i anullsrc=r=${sampleRate}:cl=${channels === 1 ? "mono" : "stereo"} ` +
+          `-t ${(e.durationMs / 1000).toFixed(3)} -c:a pcm_s16le "${gapPath}"`,
+          { stdio: "pipe" }
+        );
+      }
+      return `file '${gapPath.replace(/\\/g, "/")}'`;
+    });
+    writeFileSync(listPath, lines.join("\n") + "\n", "utf8");
+    execSync(`ffmpeg -y -f concat -safe 0 -i "${listPath}" -t ${seconds} -c:a pcm_s16le "${previewPath}"`, { stdio: "pipe" });
+  } catch (err) {
+    return { ok: false, error: `미리듣기 생성 실패: ${err.message}` };
+  }
+
+  return {
+    ok: true,
+    seconds,
+    scenes: plan.entries.filter(e => e.kind === "scene").length,
+    audioUrl: `/api/actions/sc/audio-file?book=${encodeURIComponent(book)}&minutes=${minutes}&part=${part}&file=preview.wav`
+  };
+}
+
 export function startTtsAction({ workspaceRoot, book, minutes = 120, part = 1, voice, force = false }) {
   const argv = [
     "scripts/sleep-classics-tts.mjs",
@@ -444,6 +525,100 @@ export function scriptStatus({ workspaceRoot, book, minutes = 120, part = 1 }) {
     hasScript: existsSync(scriptPath),
     hasAudio: existsSync(audioDir),
     scriptPath
+  };
+}
+
+function readJsonIfPresent(path) {
+  if (!existsSync(path)) return null;
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+}
+
+/**
+ * Where this book/part actually stands, so the console can show a step checklist instead
+ * of making the operator click each button to find out it is too early.
+ */
+export function pipelineStatus({ workspaceRoot, book, minutes = 120, part = 1 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const policy = loadAdaptationPolicy(workspaceRoot);
+
+  const scriptPath = join(dir, "script.txt");
+  const hasScript = existsSync(scriptPath);
+  let scriptDetail = "미생성";
+  if (hasScript) {
+    try {
+      const spokenChars = readFileSync(scriptPath, "utf8").replace(/\s+/g, "").length;
+      scriptDetail = `약 ${Math.round(spokenChars / policy.charsPerMinute)}분`;
+    } catch { scriptDetail = "생성됨"; }
+  }
+
+  const timeline = readJsonIfPresent(join(dir, "audio-timeline.json"));
+  const ttsReport = readJsonIfPresent(join(dir, "tts-report.json"));
+  const failedScenes = Array.isArray(ttsReport?.failedScenes) ? ttsReport.failedScenes.length : 0;
+  const hasAudio = Array.isArray(timeline) && timeline.length > 0;
+  let audioDetail = timeline ? "미생성" : "미생성";
+  if (hasAudio) {
+    const runtimeMin = (timeline[timeline.length - 1].endMs || 0) / 60000;
+    audioDetail = `${timeline.length}씬 · ${runtimeMin.toFixed(1)}분`;
+  }
+  if (failedScenes > 0) audioDetail += ` · 실패 ${failedScenes}씬`;
+
+  const hasVideo = existsSync(join(dir, "video.mp4"));
+
+  const steps = {
+    script: { done: hasScript, detail: scriptDetail },
+    audio: { done: hasAudio, detail: audioDetail, failedScenes, engine: ttsReport?.engine || null },
+    assemble: { done: hasVideo, detail: hasVideo ? "video.mp4 생성됨" : "미생성" }
+  };
+
+  const nextStep = !hasScript ? "script" : !hasAudio ? "audio" : !hasVideo ? "assemble" : null;
+  return { ok: true, dir, steps, nextStep };
+}
+
+/**
+ * Free pre-flight for a script run. `sleep-classics-adapt.mjs --dry` does the PD gate and
+ * the deterministic chaptering without a single LLM call, so once chapter-map.json exists
+ * the console can say how many chapters the chosen part holds and how many of them are
+ * already paid for in exports/.adapt-cache before any money is spent.
+ */
+export function readRunEstimate({ workspaceRoot, book, minutes = 120, part = 1 }) {
+  const dir = join(workspaceRoot, "exports", `sleep-classics-${book}-${minutes}min-part${part}`);
+  const chapterMap = readJsonIfPresent(join(dir, "chapter-map.json"));
+  if (!chapterMap || !Array.isArray(chapterMap.chunks)) {
+    return { ok: false, error: "chapter-map.json 없음 — 먼저 무료 미리보기(dry run)를 실행하세요.", dir };
+  }
+
+  // Mirrors the part slicing in sleep-classics-adapt.mjs: fill each part up to the target
+  // Korean char budget, in chunk order.
+  const targetChars = chapterMap.targetTotalKoreanChars || (minutes * (loadAdaptationPolicy(workspaceRoot).charsPerMinute));
+  const parts = [];
+  let cur = [];
+  let acc = 0;
+  for (const c of chapterMap.chunks) {
+    cur.push(c);
+    acc += c.estKoreanChars || 0;
+    if (acc >= targetChars) { parts.push(cur); cur = []; acc = 0; }
+  }
+  if (cur.length) parts.push(cur);
+
+  const partChunks = parts[Math.max(0, part - 1)] || [];
+  const cacheDir = join(workspaceRoot, "exports", ".adapt-cache", book);
+  const cached = new Set(existsSync(cacheDir) ? readdirSync(cacheDir) : []);
+  const isCached = chunkId => cached.has(`${chunkId.replace(/[:\\/]/g, "_")}-sonnet.json`);
+  const cachedChapters = partChunks.filter(c => isCached(c.chunkId)).length;
+  const introCached = cached.has(`intro-part${part - 1}-opus.json`);
+
+  return {
+    ok: true,
+    dir,
+    bookEstMinutes: chapterMap.estMinutes ?? null,
+    totalParts: parts.length,
+    part,
+    chaptersInPart: partChunks.length,
+    cachedChapters,
+    chaptersToGenerate: partChunks.length - cachedChapters,
+    introCached,
+    // One premium intro call plus one economy call per uncached chapter.
+    llmCalls: (introCached ? 0 : 1) + (partChunks.length - cachedChapters)
   };
 }
 

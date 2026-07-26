@@ -15,7 +15,9 @@ import {
   selectVoice,
   generateSeoMetadata,
   resolveSupertonicServerCommand,
-  startTtsServer
+  startTtsServer,
+  pipelineStatus,
+  readRunEstimate
 } from "../../scripts/lib/dashboard/sc-console.mjs";
 
 test("selectEngine rejects unknown engines", () => {
@@ -353,4 +355,110 @@ test("selectVoice refuses an engine-unsupported voice in session scope too", () 
 
   const after = getVoices(process.cwd());
   assert.notEqual(after.selectedVoice, "M6");
+});
+
+// The console had no read-out of where a book stands: scriptStatus existed but nothing
+// used it, so every button had to be clicked to discover it was too early.
+test("pipelineStatus reports each step and stays truthful on a fresh workspace", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-pipe-"));
+  try {
+    const empty = pipelineStatus({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(empty.ok, true);
+    assert.equal(empty.steps.script.done, false);
+    assert.equal(empty.steps.audio.done, false);
+    assert.equal(empty.steps.assemble.done, false);
+    assert.equal(empty.nextStep, "script");
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("pipelineStatus advances as artifacts appear and carries the tts report forward", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-pipe2-"));
+  try {
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(join(dir, "audio"), { recursive: true });
+    await writeFile(join(dir, "script.txt"), "가".repeat(27000), "utf8");
+
+    const afterScript = pipelineStatus({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(afterScript.steps.script.done, true);
+    assert.equal(afterScript.steps.script.detail, "약 100분");
+    assert.equal(afterScript.nextStep, "audio");
+
+    await writeFile(join(dir, "audio-timeline.json"), JSON.stringify([
+      { sceneId: "scene-0001", durationMs: 2000, startMs: 0, endMs: 2000, wavPath: join(dir, "audio", "scene-0001.wav") }
+    ]), "utf8");
+    await writeFile(join(dir, "tts-report.json"), JSON.stringify({
+      totalScenes: 1, synthesizedScenes: 1, failedScenes: [], engine: "supertonic-http", narrationSec: 2
+    }), "utf8");
+
+    const afterTts = pipelineStatus({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(afterTts.steps.audio.done, true);
+    assert.equal(afterTts.steps.audio.failedScenes, 0);
+    assert.equal(afterTts.nextStep, "assemble");
+
+    await writeFile(join(dir, "video.mp4"), "x", "utf8");
+    const afterAssemble = pipelineStatus({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(afterAssemble.steps.assemble.done, true);
+    assert.equal(afterAssemble.nextStep, null);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("pipelineStatus flags failed scenes so the operator sees them before assembling", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-pipe3-"));
+  try {
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "script.txt"), "가".repeat(100), "utf8");
+    await writeFile(join(dir, "audio-timeline.json"), JSON.stringify([]), "utf8");
+    await writeFile(join(dir, "tts-report.json"), JSON.stringify({
+      totalScenes: 10, synthesizedScenes: 8, failedScenes: [{ sceneId: "scene-0003" }, { sceneId: "scene-0007" }]
+    }), "utf8");
+
+    const st = pipelineStatus({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(st.steps.audio.failedScenes, 2);
+    assert.match(st.steps.audio.detail, /실패 2/);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+// Generating a script spends real money on claude-cli. The chapter map is free (PD gate +
+// deterministic chaptering, no LLM), so the operator can see the scale before committing.
+test("readRunEstimate reports chapter counts and how many are already cached", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-est-run-"));
+  try {
+    const missing = readRunEstimate({ workspaceRoot: ws, book: "b1", minutes: 120, part: 1 });
+    assert.equal(missing.ok, false);
+
+    const dir = join(ws, "exports", "sleep-classics-b1-120min-part1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "chapter-map.json"), JSON.stringify({
+      estMinutes: 240,
+      targetTotalKoreanChars: 32400,
+      chunks: [
+        { chunkId: "b1:ch0000", estKoreanChars: 16200 },
+        { chunkId: "b1:ch0001", estKoreanChars: 16200 },
+        { chunkId: "b1:ch0002", estKoreanChars: 16200 },
+        { chunkId: "b1:ch0003", estKoreanChars: 16200 }
+      ]
+    }), "utf8");
+
+    const cacheDir = join(ws, "exports", ".adapt-cache", "b1");
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(join(cacheDir, "b1_ch0000-sonnet.json"), JSON.stringify({ text: "x" }), "utf8");
+
+    const est = readRunEstimate({ workspaceRoot: ws, book: "b1", minutes: 120, part: 1 });
+    assert.equal(est.ok, true);
+    assert.equal(est.bookEstMinutes, 240);
+    assert.equal(est.totalParts, 2, "240 min of book at a 120 min target");
+    assert.equal(est.chaptersInPart, 2);
+    assert.equal(est.cachedChapters, 1, "one chapter is already paid for");
+    assert.equal(est.chaptersToGenerate, 1);
+    assert.equal(est.llmCalls, 2, "1 intro + 1 uncached chapter");
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
 });

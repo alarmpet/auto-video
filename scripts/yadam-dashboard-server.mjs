@@ -39,7 +39,11 @@ import {
   getTask,
   listTasks,
   getVoices,
-  selectVoice
+  selectVoice,
+  pipelineStatus,
+  readRunEstimate,
+  startDryRun,
+  buildAudioPreview
 } from "./lib/dashboard/sc-console.mjs";
 import { resolveSamplePath, VOICE_WHITELIST } from "./lib/yadam/voice-samples.mjs";
 
@@ -547,6 +551,49 @@ const server = createServer(async (req, res) => {
       const minutes = Number(url.searchParams.get("minutes") || 120);
       const part = Number(url.searchParams.get("part") || 1);
       return sendJson(res, 200, readScriptText({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/pipeline-status" && method === "GET") {
+      const book = url.searchParams.get("book");
+      if (!book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      return sendJson(res, 200, pipelineStatus({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/dry-run" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book required" });
+      return sendJson(res, 200, startDryRun({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 120,
+        part: body.part || 1,
+        authorDeath: body.authorDeath ?? undefined,
+        firstPub: body.firstPub ?? undefined,
+        engine: body.engine || null
+      }));
+    }
+
+    if (path === "/api/actions/sc/estimate" && method === "GET") {
+      const book = url.searchParams.get("book");
+      if (!book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const minutes = Number(url.searchParams.get("minutes") || 120);
+      const part = Number(url.searchParams.get("part") || 1);
+      return sendJson(res, 200, readRunEstimate({ workspaceRoot, book, minutes, part }));
+    }
+
+    if (path === "/api/actions/sc/preview" && method === "POST") {
+      const body = await readBody(req);
+      if (!body.book) return sendJson(res, 400, { ok: false, error: "book required" });
+      const result = buildAudioPreview({
+        workspaceRoot,
+        book: body.book,
+        minutes: body.minutes || 120,
+        part: body.part || 1,
+        seconds: Number(body.seconds) || 90
+      });
+      return sendJson(res, result.ok ? 200 : 400, result);
     }
 
     if (path === "/api/actions/sc/audio-list" && method === "GET") {

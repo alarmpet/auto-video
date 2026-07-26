@@ -278,6 +278,21 @@ button.btn-clicked { filter: brightness(1.3); transform: scale(0.97); }
 /* Auditionable but not synthesizable: the engine only knows M1-M5 / F1-F5. */
 .voice-chip.unsupported { opacity: 0.45; cursor: not-allowed; border-style: dashed; }
 .voice-chip.unsupported:hover { border-color: var(--bad); }
+/* Sleep Classics step checklist + task progress */
+.sc-steps { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.sc-step {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 0.72rem; background: var(--panel);
+}
+.sc-step b { font-weight: 600; }
+.sc-step .detail { font-size: 0.68rem; }
+.sc-step.done { border-color: var(--good); }
+.sc-step.next { border-color: var(--accent); }
+.sc-step.problem { border-color: var(--bad); }
+.sc-progress { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.sc-progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.3s ease; }
+
 .voice-detail-card { margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 
 /* Script preview modal */
