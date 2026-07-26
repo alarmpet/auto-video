@@ -4,6 +4,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 export const MAX_TTS_CHAR_LIMIT = 200;
 
@@ -219,5 +220,51 @@ export function generateAudioTimeline({
       durationMs: durMs,
       wavPath: sc.wavPath || null
     };
+  });
+}
+
+/** Matches the `scene-NNNN` clips this synthesizer owns, and only those. */
+const SCENE_FILE_RE = /^(scene-\d{4})\.(wav|txt)$/;
+
+/**
+ * Identity of a synthesized clip: same key means the exact same audio would be produced.
+ * Used to decide whether a WAV left on disk by an earlier run may be reused.
+ */
+export function sceneAudioKey({ text, voice, speed, totalStep }) {
+  return createHash("sha256")
+    .update(JSON.stringify([String(text), String(voice), Number(speed), Number(totalStep)]), "utf8")
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
+ * Splits scenes into "already on disk and still current" vs "must be synthesized".
+ * A clip is only reused when its recorded key matches AND the WAV is actually there, so an
+ * edited script or a half-finished run can never silently ship the previous take.
+ */
+export function planSceneReuse({ scenes, index = {}, wavExists = () => false, force = false }) {
+  const reuse = [];
+  const synthesize = [];
+  for (const scene of scenes) {
+    const entry = index[scene.sceneId];
+    if (!force && entry && entry.key === scene.key && wavExists(scene.sceneId)) {
+      reuse.push({ sceneId: scene.sceneId, durationSec: entry.durationSec });
+    } else {
+      synthesize.push(scene.sceneId);
+    }
+  }
+  return { reuse, synthesize };
+}
+
+/**
+ * Scene clips in the audio directory that the current script no longer references.
+ * Re-runs used to just leave them there — one export had 2,513 WAVs backing 431 scenes.
+ * Only `scene-NNNN.wav|txt` is ever swept; bookkeeping files are left alone.
+ */
+export function listStaleSceneFiles({ existingFiles, keepSceneIds }) {
+  const keep = new Set(keepSceneIds);
+  return existingFiles.filter(name => {
+    const m = SCENE_FILE_RE.exec(name);
+    return Boolean(m) && !keep.has(m[1]);
   });
 }

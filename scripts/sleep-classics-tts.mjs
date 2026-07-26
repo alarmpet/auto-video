@@ -4,7 +4,7 @@
  * Synthesizes script.json into scene WAV audio files and builds audio-timeline.json.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, copyFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 import {
@@ -13,8 +13,16 @@ import {
   MAX_TTS_CHAR_LIMIT,
   buildSilenceTrimFilter,
   SENTENCE_SILENCE_SEC,
-  CONTINUATION_SILENCE_SEC
+  CONTINUATION_SILENCE_SEC,
+  sceneAudioKey,
+  planSceneReuse,
+  listStaleSceneFiles
 } from "./lib/yadam/sleep-tts-utils.mjs";
+import { preflightSupertonicHttp } from "./lib/providers/supertonic-http.mjs";
+
+/** Sleep preset: matches the voice-audition samples (speed 0.9, 8 diffusion steps). */
+const TTS_SPEED = 0.9;
+const TTS_TOTAL_STEP = 8;
 
 /**
  * Silence the synthesizer is allowed to pad each clip with. Pacing is owned by the
@@ -65,18 +73,21 @@ function parseArgs() {
   let minutes = 90;
   let part = 1;
   let voice = null;
+  let force = false;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--book" && args[i + 1]) book = args[++i];
     else if (args[i] === "--minutes" && args[i + 1]) minutes = parseInt(args[++i], 10);
     else if (args[i] === "--part" && args[i + 1]) part = parseInt(args[++i], 10);
     else if (args[i] === "--voice" && args[i + 1]) voice = args[++i];
+    // Resume is the default; --force re-synthesizes every scene from scratch.
+    else if (args[i] === "--force") force = true;
   }
 
-  return { book, minutes, part, voice };
+  return { book, minutes, part, voice, force };
 }
 
-export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minutes, part, voiceOverride }) {
+export async function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minutes, part, voiceOverride, force = false }) {
   const dirName = `sleep-classics-${book}-${minutes}min-part${part}`;
   const exportDir = join(workspaceRoot, "exports", dirName);
   const scriptJsonPath = join(exportDir, "script.json");
@@ -118,6 +129,7 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
 
   const pyExec = hostConfig?.supertonic?.cli?.pythonExecutable || DEFAULT_SUPERTONIC_PY;
   const pyCli = hostConfig?.supertonic?.cli?.scriptPath || DEFAULT_SUPERTONIC_CLI;
+  const baseUrl = hostConfig?.supertonic?.baseUrl || null;
 
   const processedScenes = [];
   const failedScenes = [];
@@ -131,27 +143,112 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
     return "M4";
   };
 
-  for (let i = 0; i < scenes.length; i++) {
-    const sc = scenes[i];
-    if (i === 0 || (i + 1) % 10 === 0 || i === scenes.length - 1) {
-      const pct = Math.round(((i + 1) / scenes.length) * 100);
-      console.log(`[sc-tts] Progress: ${i + 1}/${scenes.length} scenes (${pct}%) - ${sc.sceneId} (${sc.speakerNameKo || '나레이션'})`);
+  // Prefer the long-running HTTP server: the CLI reloads the ONNX model on every scene,
+  // which measured ~6.8s/scene against ~4.65s/scene warm over HTTP (~15 min saved per book).
+  let useHttp = false;
+  if (baseUrl) {
+    try {
+      await preflightSupertonicHttp({ baseUrl, timeoutMs: 2000 });
+      useHttp = true;
+      console.log(`[sc-tts] Supertonic HTTP 서버 사용 (${baseUrl}) — 씬마다 모델을 다시 로드하지 않습니다.`);
+    } catch {
+      console.log(`[sc-tts] Supertonic HTTP 서버 미기동 — CLI 폴백 (씬당 모델 로드).`);
+    }
+  }
+
+  async function synthesizeViaHttp({ text, voice, wavPath }) {
+    const res = await fetch(new URL("/api/tts", baseUrl), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text, voice, lang: "ko",
+        speed: TTS_SPEED, total_step: TTS_TOTAL_STEP,
+        silence_duration: ENGINE_SILENCE_DURATION_SEC
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.path) {
+      throw new Error(data.error || `supertonic http returned ${res.status}`);
+    }
+    // The server writes into its own output dir with a timestamped name; move it into the
+    // export and sweep the sidecars it emits so its data dir doesn't fill up per scene.
+    copyFileSync(data.path, wavPath);
+    for (const sidecar of [data.path, data.script_path, data.srt_path, data.vtt_path, data.input_log_path]) {
+      if (sidecar) rmSync(sidecar, { force: true });
+    }
+  }
+
+  function synthesizeViaCli({ text, voice, wavPath, txtPath }) {
+    writeFileSync(txtPath, text, "utf8");
+    execSync(
+      `"${pyExec}" "${pyCli}" --input "${txtPath}" --output "${wavPath}" --voice "${voice}" ` +
+      `--speed ${TTS_SPEED} --total-step ${TTS_TOTAL_STEP} --silence-duration ${ENGINE_SILENCE_DURATION_SEC}`,
+      { stdio: "pipe" }
+    );
+  }
+
+  // Resume: reuse clips from a previous run, but only where the recorded key proves the
+  // clip was produced from the exact same text and voice settings.
+  const indexPath = join(audioDir, "scene-index.json");
+  let sceneIndex = {};
+  if (!force && existsSync(indexPath)) {
+    try { sceneIndex = JSON.parse(readFileSync(indexPath, "utf8")); } catch {}
+  }
+  const keyed = scenes.map(sc => ({
+    ...sc,
+    key: sceneAudioKey({
+      text: sc.text,
+      voice: resolveBaseVoice(sc.voiceId || voiceId),
+      speed: TTS_SPEED,
+      totalStep: TTS_TOTAL_STEP
+    })
+  }));
+  const reusePlan = planSceneReuse({
+    scenes: keyed,
+    index: sceneIndex,
+    wavExists: id => existsSync(join(audioDir, `${id}.wav`)),
+    force
+  });
+  const reusable = new Map(reusePlan.reuse.map(r => [r.sceneId, r.durationSec]));
+  if (reusable.size > 0) {
+    console.log(`[sc-tts] 재개: ${reusable.size}/${keyed.length}씬은 기존 음성을 재사용합니다 (합성 ${reusePlan.synthesize.length}씬).`);
+  }
+
+  const nextIndex = {};
+  for (let i = 0; i < keyed.length; i++) {
+    const sc = keyed[i];
+    if (i === 0 || (i + 1) % 10 === 0 || i === keyed.length - 1) {
+      const pct = Math.round(((i + 1) / keyed.length) * 100);
+      console.log(`[sc-tts] Progress: ${i + 1}/${keyed.length} scenes (${pct}%) - ${sc.sceneId} (${sc.speakerNameKo || '나레이션'})`);
     }
     if (sc.text.length > MAX_TTS_CHAR_LIMIT) {
       console.warn(`[sc-tts] ${sc.sceneId} exceeds MAX_TTS_CHAR_LIMIT (${sc.text.length} chars) — splitter bug, ONNXRuntime crash risk.`);
     }
     const wavPath = join(audioDir, `${sc.sceneId}.wav`);
-
-    // Write temp txt for python CLI
     const txtPath = join(audioDir, `${sc.sceneId}.txt`);
-    writeFileSync(txtPath, sc.text, "utf8");
+
+    if (reusable.has(sc.sceneId)) {
+      // Already synthesized and already trimmed by the run that produced it.
+      const durationSec = reusable.get(sc.sceneId);
+      trimmedDurationSec += durationSec;
+      rawDurationSec += durationSec;
+      nextIndex[sc.sceneId] = { key: sc.key, durationSec };
+      processedScenes.push({ ...sc, durationSec, wavPath });
+      continue;
+    }
 
     try {
-      const sceneVoice = sc.voiceId || voiceId;
-      const baseVoice = resolveBaseVoice(sceneVoice);
-
-      const cmd = `"${pyExec}" "${pyCli}" --input "${txtPath}" --output "${wavPath}" --voice "${baseVoice}" --speed 0.9 --total-step 8 --silence-duration ${ENGINE_SILENCE_DURATION_SEC}`;
-      execSync(cmd, { stdio: "pipe" });
+      const baseVoice = resolveBaseVoice(sc.voiceId || voiceId);
+      if (useHttp) {
+        try {
+          await synthesizeViaHttp({ text: sc.text, voice: baseVoice, wavPath });
+        } catch (httpErr) {
+          console.warn(`[sc-tts] ${sc.sceneId} HTTP 합성 실패, CLI로 재시도: ${httpErr.message}`);
+          synthesizeViaCli({ text: sc.text, voice: baseVoice, wavPath, txtPath });
+        }
+      } else {
+        synthesizeViaCli({ text: sc.text, voice: baseVoice, wavPath, txtPath });
+      }
 
       if (!existsSync(wavPath)) {
         throw new Error("wav output file was not created");
@@ -164,6 +261,7 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
       const durationSec = probeDurationSec(wavPath) || 4.0;
       trimmedDurationSec += durationSec;
 
+      nextIndex[sc.sceneId] = { key: sc.key, durationSec };
       processedScenes.push({ ...sc, durationSec, wavPath });
     } catch (err) {
       console.error(`[sc-tts] SYNTHESIS FAILED for ${sc.sceneId} ("${sc.text.slice(0, 40)}..."): ${err.message}`);
@@ -171,6 +269,18 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
       // wavPath: null so downstream assemble can skip this scene instead of concatenating a missing file
       processedScenes.push({ ...sc, durationSec: 0, wavPath: null });
     }
+  }
+
+  writeFileSync(indexPath, JSON.stringify(nextIndex, null, 2) + "\n", "utf8");
+
+  // Sweep clips left behind by earlier runs — one export had 2,513 WAVs backing 431 scenes.
+  const stale = listStaleSceneFiles({
+    existingFiles: readdirSync(audioDir),
+    keepSceneIds: keyed.map(s => s.sceneId)
+  });
+  for (const name of stale) rmSync(join(audioDir, name), { force: true });
+  if (stale.length > 0) {
+    console.log(`[sc-tts] 이전 실행 잔재 ${stale.length}개 파일 정리 완료.`);
   }
 
   // Generate audio-timeline.json
@@ -196,6 +306,8 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
     voiceId,
     totalScenes: scenes.length,
     synthesizedScenes: processedScenes.filter(s => s.wavPath).length,
+    reusedScenes: reusable.size,
+    engine: useHttp ? "supertonic-http" : "supertonic-cli",
     failedScenes,
     trimmedScenes: trimmedCount,
     silenceRemovedSec: Math.round((rawDurationSec - trimmedDurationSec) * 10) / 10,
@@ -220,12 +332,13 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
 
 if (process.argv[1] && process.argv[1].endsWith("sleep-classics-tts.mjs")) {
   const args = parseArgs();
-  const result = runSleepClassicsTts({
+  const result = await runSleepClassicsTts({
     workspaceRoot: process.cwd(),
     book: args.book,
     minutes: args.minutes,
     part: args.part,
-    voiceOverride: args.voice
+    voiceOverride: args.voice,
+    force: args.force
   });
   if (!result.ok) process.exitCode = 1;
 }

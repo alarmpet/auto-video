@@ -325,7 +325,7 @@ export function ambientPrompts() {
   };
 }
 
-export function startTtsAction({ workspaceRoot, book, minutes = 120, part = 1, voice }) {
+export function startTtsAction({ workspaceRoot, book, minutes = 120, part = 1, voice, force = false }) {
   const argv = [
     "scripts/sleep-classics-tts.mjs",
     "--book", String(book),
@@ -333,9 +333,11 @@ export function startTtsAction({ workspaceRoot, book, minutes = 120, part = 1, v
     "--part", String(part)
   ];
   if (voice) argv.push("--voice", String(voice));
+  // Default is resume: scenes whose text and voice are unchanged reuse the existing WAV.
+  if (force) argv.push("--force");
   return startTask({
     name: "sc-tts", argv, cwd: workspaceRoot,
-    meta: { book, minutes, part, voice }
+    meta: { book, minutes, part, voice, force }
   });
 }
 

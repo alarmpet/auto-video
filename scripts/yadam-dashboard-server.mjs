@@ -508,7 +508,8 @@ const server = createServer(async (req, res) => {
         book: body.book,
         minutes: body.minutes || 120,
         part: body.part || 1,
-        voice
+        voice,
+        force: body.force === true
       });
       return sendJson(res, 200, result);
     }

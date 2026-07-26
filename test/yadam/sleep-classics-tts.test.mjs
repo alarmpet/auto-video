@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { splitScriptIntoTtsScenes, generateAudioTimeline, MAX_TTS_CHAR_LIMIT, buildSilenceTrimFilter, SENTENCE_SILENCE_SEC, CONTINUATION_SILENCE_SEC } from "../../scripts/lib/yadam/sleep-tts-utils.mjs";
+import { splitScriptIntoTtsScenes, generateAudioTimeline, MAX_TTS_CHAR_LIMIT, buildSilenceTrimFilter, SENTENCE_SILENCE_SEC, CONTINUATION_SILENCE_SEC, sceneAudioKey, planSceneReuse, listStaleSceneFiles } from "../../scripts/lib/yadam/sleep-tts-utils.mjs";
 
 test("splitScriptIntoTtsScenes splits script segments deterministically on sentence boundaries", () => {
   const scriptJson = [
@@ -115,4 +115,68 @@ test("generateAudioTimeline defaults to sleep pacing with a near-zero continuati
   const timeline = generateAudioTimeline({ scenes });
   assert.equal(timeline[1].startMs - timeline[0].endMs, 50, "mid-sentence fragments rejoin almost seamlessly");
   assert.equal(timeline[2].startMs - timeline[1].endMs, 600, "sentence boundaries keep the slow sleep pause");
+});
+
+// ---- resume + stale-artifact pruning (M4) ----
+// exports/.../audio held 2,513 WAVs while the timeline referenced only 431: every re-run
+// left the previous run's clips behind. Resuming therefore has to prove a clip belongs to
+// the current script before reusing it, and orphans have to be swept.
+
+test("sceneAudioKey changes when the text or any synthesis parameter changes", () => {
+  const base = { text: "조용한 밤입니다.", voice: "F3", speed: 0.9, totalStep: 8 };
+  const key = sceneAudioKey(base);
+
+  assert.match(key, /^[a-f0-9]{16}$/);
+  assert.equal(sceneAudioKey({ ...base }), key, "same inputs are stable across runs");
+  assert.notEqual(sceneAudioKey({ ...base, text: "다른 문장입니다." }), key);
+  assert.notEqual(sceneAudioKey({ ...base, voice: "M1" }), key);
+  assert.notEqual(sceneAudioKey({ ...base, speed: 1.0 }), key);
+  assert.notEqual(sceneAudioKey({ ...base, totalStep: 16 }), key);
+});
+
+test("planSceneReuse reuses only clips whose key still matches the current script", () => {
+  const scenes = [
+    { sceneId: "scene-0001", key: "aaaa" },
+    { sceneId: "scene-0002", key: "bbbb" },
+    { sceneId: "scene-0003", key: "cccc" }
+  ];
+  const index = {
+    "scene-0001": { key: "aaaa", durationSec: 3.5 },  // unchanged -> reuse
+    "scene-0002": { key: "OLD!", durationSec: 9.9 },  // text edited -> resynthesize
+    "scene-0003": { key: "cccc", durationSec: 2.0 }   // wav deleted -> resynthesize
+  };
+
+  const plan = planSceneReuse({
+    scenes,
+    index,
+    wavExists: id => id !== "scene-0003"
+  });
+
+  assert.deepEqual(plan.reuse, [{ sceneId: "scene-0001", durationSec: 3.5 }]);
+  assert.deepEqual(plan.synthesize, ["scene-0002", "scene-0003"]);
+});
+
+test("planSceneReuse ignores the whole index when forced", () => {
+  const scenes = [{ sceneId: "scene-0001", key: "aaaa" }];
+  const index = { "scene-0001": { key: "aaaa", durationSec: 3.5 } };
+  const plan = planSceneReuse({ scenes, index, wavExists: () => true, force: true });
+  assert.deepEqual(plan.reuse, []);
+  assert.deepEqual(plan.synthesize, ["scene-0001"]);
+});
+
+test("listStaleSceneFiles finds clips left behind by earlier runs", () => {
+  const stale = listStaleSceneFiles({
+    existingFiles: ["scene-0001.wav", "scene-0002.wav", "scene-0003.wav", "scene-0003.txt", "concat.txt", "notes.md"],
+    keepSceneIds: ["scene-0001", "scene-0002"]
+  });
+
+  assert.deepEqual(stale.sort(), ["scene-0003.txt", "scene-0003.wav"]);
+});
+
+test("listStaleSceneFiles keeps non-scene bookkeeping files", () => {
+  const stale = listStaleSceneFiles({
+    existingFiles: ["concat.txt", ".gaps", "scene-0009.wav"],
+    keepSceneIds: []
+  });
+  assert.deepEqual(stale, ["scene-0009.wav"]);
 });
