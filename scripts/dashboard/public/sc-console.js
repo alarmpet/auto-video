@@ -73,10 +73,11 @@ async function fetchRecommendations() {
   const query = $("scSearchInput").value.trim();
   log(`도서 추천 불러오는 중… (페이지 ${Math.floor(scRecOffset / scRecLimit) + 1}, 카테고리=${category})`);
   
+  const targetMinutes = Number($("scMinutes").value) || 120;
   const d = await api("/api/actions/sc/recommend", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ offset: scRecOffset, limit: scRecLimit, category, query })
+    body: JSON.stringify({ offset: scRecOffset, limit: scRecLimit, category, query, targetMinutes })
   });
 
   const box = $("scBookList");
@@ -95,9 +96,16 @@ async function fetchRecommendations() {
             ? `<span class="muted" style="font-size:11px;color:#e3b341;" title="원문 기준 사전 추정 (대사 비중 ${(hint.dialogueRatio * 100).toFixed(1)}%)">🎭 다중성우 예상</span>`
             : `<span class="muted" style="font-size:11px;" title="원문 기준 사전 추정">🎙️ 단일 내레이터 예상</span>`)
         : "";
+      // A book longer than the target runtime is serialised: say so, because only the part
+      // you pick gets generated and the rest of the book is simply not produced.
+      const parts = b.estParts || 1;
+      const partsBadge = parts > 1
+        ? `<span style="font-size:11px;color:#e3b341;" title="이 책 전체는 약 ${b.estMinutes}분 분량입니다. 한 번 실행하면 선택한 1개 파트만 생성됩니다.">📚 ${parts}파트</span>`
+        : "";
       row.innerHTML = `<span style="color:${okColor};font-size:11px;">${b.clearance}</span>
         <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${b.title}">${b.title}</span>
         <span class="muted" style="font-size:11px;">[${modeBadge}] ~${b.estMinutes || 120}분</span>
+        ${partsBadge}
         ${voiceBadge}`;
       const btn = document.createElement("button");
       btn.className = "secondary";
@@ -110,6 +118,13 @@ async function fetchRecommendations() {
         if (b.authorDeath != null) $("scAuthorDeath").value = b.authorDeath;
         if (b.firstPub != null) $("scFirstPub").value = b.firstPub;
         log(`도서 선택: ${b.title} (${b.bookId})`);
+        const partInput = $("scPart");
+        partInput.max = String(parts);
+        if (Number(partInput.value) > parts) partInput.value = "1";
+        $("scPartHint").textContent = parts > 1 ? `1~${parts} 선택` : "단일 완결";
+        if (parts > 1) {
+          log(`⚠ 이 책 전체는 약 ${b.estMinutes}분이라 ${parts}개 파트로 나뉩니다. 한 번 실행하면 Part 입력란의 파트 1개(${$("scMinutes").value}분)만 생성됩니다 — 나머지는 Part를 바꿔 다시 실행하세요.`);
+        }
         // Pre-generation hint: only nudges the *display* while mode stays "auto" —
         // the actual decision is still recomputed for real after adaptation (§7).
         const voiceModeSel = $("scVoiceMode");
@@ -460,7 +475,7 @@ $("scBtnViewScript").addEventListener("click", async () => {
   }
   updateToast("sc-view-script", { title: "대본 로드됨", status: "done" });
   currentScriptText = r.text;
-  $("scScriptMeta").textContent = `(${r.charCount.toLocaleString()}자 · 약 ${r.estMinutes}분)`;
+  $("scScriptMeta").textContent = `(공백 제외 ${(r.spokenChars ?? r.charCount).toLocaleString()}자 · 약 ${r.estMinutes}분)`;
   $("scScriptModalText").textContent = r.text;
   $("scScriptModal").classList.remove("hidden");
 });

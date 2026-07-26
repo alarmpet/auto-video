@@ -14,7 +14,7 @@ import { join, resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getLlmEngineStatus } from "../pipeline/llm-stage-runner.mjs";
 import { evaluatePdClearance } from "../yadam/corpus/pd-license-gate.mjs";
-import { getVoiceCatalog, selectVoiceNarrator } from "../yadam/voice-samples.mjs";
+import { getVoiceCatalog, selectVoiceNarrator, fallbackVoiceFor } from "../yadam/voice-samples.mjs";
 import { estimateVoiceModeFromRawSource } from "../yadam/dialogue-extractor.mjs";
 import { buildPdLicenseNotice, filterForbiddenEfficacyClaims } from "../yadam/seo-prompt-template.mjs";
 import { preflightSupertonicHttp } from "../providers/supertonic-http.mjs";
@@ -38,6 +38,16 @@ export function getVoices(workspaceRoot) {
 }
 
 export function selectVoice({ workspaceRoot, voiceId, scope = "global" }) {
+  // Both scopes go through the same gate: a session override that the engine cannot
+  // synthesize would be substituted with M4/F4 just as silently as a persisted one.
+  const fallbackVoiceId = fallbackVoiceFor(voiceId);
+  if (fallbackVoiceId) {
+    return {
+      ok: false,
+      error: `${voiceId}은(는) Supertonic 엔진이 지원하지 않는 음색입니다. 선택해도 실제 낭독은 ${fallbackVoiceId} 목소리로 합성되므로 선택할 수 없습니다.`,
+      fallbackVoiceId
+    };
+  }
   if (scope === "session") {
     sessionVoice = voiceId;
     return { ok: true, selectedVoice: voiceId, scope: "session" };
@@ -152,7 +162,26 @@ const BOOK_META = {
   "gitenberg-67180-korean-fairy-tales": { title: "한국 전래동화", authorDeath: 1900, firstPub: 1922, lang: "en", sleepSuitability: "high" }
 };
 
+/**
+ * Adaptation constants come from the sleep-classics profile so the console's estimates and
+ * the chapterizer's actual output cannot drift apart. Previously the compression ratio was
+ * hardcoded at 0.39 in two places here.
+ */
+function loadAdaptationPolicy(workspaceRoot) {
+  const defaults = { sourceCompressionRatio: 0.39, charsPerMinute: 270, defaultTargetMinutes: 120, faithfulSingleThresholdMinutes: 180 };
+  const profilePath = join(workspaceRoot, "config/profiles/sleep-classics.json");
+  if (!existsSync(profilePath)) return defaults;
+  try {
+    const adaptation = JSON.parse(readFileSync(profilePath, "utf8")).adaptation || {};
+    return { ...defaults, ...adaptation };
+  } catch {
+    return defaults;
+  }
+}
+
 export function recommendBooks(workspaceRoot, options = {}) {
+  const policy = loadAdaptationPolicy(workspaceRoot);
+  const targetMinutes = Number(options.targetMinutes) || policy.defaultTargetMinutes;
   const offset = Math.max(0, Number(options.offset || 0));
   const limit = Math.max(1, Math.min(50, Number(options.limit || 5)));
   const categoryFilter = options.category || "all";
@@ -223,7 +252,12 @@ export function recommendBooks(workspaceRoot, options = {}) {
       } catch {}
 
       const existing = map.get(bookId) || {};
-      const estMin = sizeChars ? Math.round((sizeChars * 0.39) / 270) : 120;
+      const estMin = sizeChars
+        ? Math.round((sizeChars * policy.sourceCompressionRatio) / policy.charsPerMinute)
+        : policy.defaultTargetMinutes;
+      // A book longer than the target serialises into several parts. The console used to
+      // report estParts: 1 unconditionally while the adapter quietly generated part 1 only.
+      const estParts = Math.max(1, Math.ceil(estMin / targetMinutes));
       map.set(bookId, {
         bookId,
         title: existing.title || meta.title,
@@ -237,8 +271,8 @@ export function recommendBooks(workspaceRoot, options = {}) {
         clearance: existing.clearance || clearance.decision,
         sizeChars: sizeChars || existing.sizeChars || 0,
         estMinutes: estMin,
-        mode: estMin <= 180 ? "faithful-single" : "abridged-night",
-        estParts: 1,
+        mode: estMin <= policy.faithfulSingleThresholdMinutes ? "faithful-single" : "abridged-night",
+        estParts,
         sourceUrl: existing.sourceUrl || "",
         voiceModeHint: voiceModeHint || existing.voiceModeHint || null
       });
@@ -419,8 +453,13 @@ export function readScriptText({ workspaceRoot, book, minutes = 120, part = 1 })
   if (!st.hasScript) return { ok: false, error: "script not found", dir: st.dir };
   const text = readFileSync(st.scriptPath, "utf8");
   const charCount = text.length;
-  const estMinutes = Math.round((charCount * 0.39) / 270);
-  return { ok: true, text, charCount, estMinutes, scriptPath: st.scriptPath };
+  // script.txt is the finished Korean narration, so charsPerMinute applies directly. The
+  // source→Korean compression ratio must NOT be applied again here; doing so reported 39%
+  // of the real runtime. Whitespace is excluded to match the adaptation QA length budget.
+  const policy = loadAdaptationPolicy(workspaceRoot);
+  const spokenChars = text.replace(/\s+/g, "").length;
+  const estMinutes = Math.round(spokenChars / policy.charsPerMinute);
+  return { ok: true, text, charCount, spokenChars, estMinutes, scriptPath: st.scriptPath };
 }
 
 /** Lists generated TTS audio for browser preview: per-scene wavs, or the merged full_narration.wav after assemble. */

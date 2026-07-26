@@ -128,6 +128,7 @@ c:\Users\petbl\auto-video\
 
 ### 4.4 음성 합성 & 오디오 타임라인 (`tts-service-core`, `audio-timeline`)
 - **Supertonic TTS 엔진:** `supertonic-http` 또는 `supertonic-cli`를 통해 씬별 오디오 파일 생성.
+- **지원 음색은 10종 고정 (M1~M5 / F1~F5):** 엔진 `/api/voices`가 반환하는 값이 계약이며, 그 외 ID는 `POST /api/tts`가 `Unsupported voice`로 거부한다. 카탈로그에 존재하는 M6/M7/F6/F7 및 사용자 녹음 음색은 재현 가능한 스타일 파일(`style_ttl`/`style_dp`)이 없어 **`engineSupported: false`로 표기하고 선택을 거부**한다 (§7.10).
 - **음성 정규화 (Audio Normalization):** ffmpeg/ffprobe 기반으로 RMS/LUFS 수치 규격화 및 트림 처리.
 - **정확한 타임라인 매핑:** `audio-timeline.mjs`에서 씬별 정확한 듀레이션 및 자막 타임코드를 생성하고, `audio-needs-review.mjs`로 무음/잘림 현상 검증.
 
@@ -225,6 +226,8 @@ npm run yadam:dashboard
 **길이 정책 (night-complete, 2026-07-24 개정):** `sleep-classics` 채널의 주력 SKU는 **"하룻밤에 한 번에 들으며 스토리가 한 호흡에 닫히는 완결 오디오북 (Single-Night Complete Experience)"**이다. 입문 단일 업로드는 **90~120분(CTR 골든 윈도우 60~180분)**을 타겟팅하며, 총 도서 분량 상한은 **최대 360분(6시간 하드 캡)**으로 제한한다 (`maxMinutes: 360`, `maxVideosPerBook: 1`).
 - **Short Books ($estFaithfulMinutes \le 180$):** `faithful-single` 모드로 원문 100% 완독 각색 (60~180분 단일 영상).
 - **Long Books ($estFaithfulMinutes > 180$):** `abridged-night` 모드로 Beat-Budget Keep-set 커버리지 축약 적용 (`sourceCompressionRatio: 0.39` 수면 Pacing 유지 + 부드러운 축약 고지 표기).
+
+> **미해결 계약 충돌 (2026-07-26):** `maxVideosPerBook: 1`은 채널 편성 정책이지만, `sleep-classics-adapt.mjs`는 목표 분량을 넘는 책을 `--part`로 **직렬화**한다. 콘솔이 Part를 1로 고정하고 있어, 예컨대 전체 533분인 gutenberg-103을 120분 목표로 돌리면 **나머지 77%가 아무 고지 없이 버려졌다.** 현재는 (a) 추천 목록이 `estParts`를 표기하고 (b) Part 입력을 해제하여 **사실을 드러내는 방향**으로만 조치했다. "한 책 = 한 영상"을 강제할지, 파트 연재를 정식 SKU로 승격할지는 **운영자 결정 사항이며, 결정 후 본 절과 프로필을 함께 갱신해야 한다.**
 | 대본 QA | HPSL·창작 twist 밸리데이터 | 각색 밸리데이터(커버리지·길이·수면톤·한역오염) |
 
 ### 7.2 코퍼스 이용등급(`allowedUse`)과 다중 출처 탐색기 (Multi-Root Source Resolver) (**치명 계약**)
@@ -287,6 +290,7 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
    - 캡컷 드래프트 & 영상 조립 (Task B): `scripts/sleep-classics-assemble.mjs` $\rightarrow$ 타임라인 기반 `captions.srt` 자막 + **CapCut PC 프로젝트 드래프트 (`capcut-draft/draft_meta.json`)** + 로컬 미리보기 `video.mp4`
    - Volume(권) 경계 자동 스냅 (Task C): `scripts/lib/yadam/corpus/chapterizer.mjs` (Volume / Book / Part 헤딩 인식)
    - 유튜브 SEO & 마케팅 패널 (Task D): `scripts/lib/yadam/seo-prompt-template.mjs` $\rightarrow$ `POST /api/actions/sc/seo` (효능 단정 표현 결정적 필터링 + PD 저작권 고지 결정적 조립)
+   - 참고(2026-07-26): 본 엔드포인트는 임포트 누락으로 호출 시마다 ReferenceError를 던지고 있었고, 이를 호출하는 테스트가 없어 전 스위트가 GREEN인 채로 방치되었다. 이후 회귀 테스트를 추가했다.
 
 2. **디스크 영속성 및 독립 재합성 (Re-synthesis Guarantee):**
    - 대본(`script.txt`)과 성우 설정(`config/host.local.json`)은 브라우저 세션과 상관없이 디스크에 영구 보관된다.
@@ -310,6 +314,38 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
   - **Tier C (결정론적 성우 배정):** `character-voice-assigner.mjs`가 등장인물 성별/대사량에 따라 14인 성우 카탈로그(`M1..M5`, `F1..F5`)에 1:1 매핑 (0 LLM 토큰). `character-voice-map.json` 보관.
 - **인용구 경계 씬 세분화 & 음성 동적 교체:** `splitScriptIntoTtsScenes`가 나레이션과 등장인물 대사를 씬 단위로 깔끔히 분리하고, `runSleepClassicsTts`가 씬별 `sc.voiceId` 매개변수에 맞추어 Supertonic TTS 음색을 실시간 전환.
 - **3단 유저 토글:** 콘솔 UI에서 `auto` (대사 비중 8% 이상 시 추천), `single` (단일 내레이터 고정), `multi` (강제 멀티보이스) 지원.
+- **화자 귀속 계약 (2026-07-26 개정):** 대사→인물 매칭은 **문서 순서 커서 + 인용문 완전 일치**로 수행한다. 부분 문자열 검색(최초 일치 승) 방식은 `"네."`처럼 여러 인물이 공유하는 짧은 대사를 항상 첫 인물에게 배정했다. 귀속 목록은 LLM이 순서 보장 없는 배열로 반환하므로 `fragmentId` 숫자값으로 정렬해 문서 순서를 복원하며, 하나의 귀속은 **두 번 소비되지 않고**, 일치하는 귀속이 없는 인용문은 나레이터로 남는다.
+- **인용문 우선 분할:** 씬 분할은 **인용문 → 문장** 순서로 수행한다. 문장부터 자르면 여러 문장으로 이루어진 대사가 반토막 나 양쪽 모두 나레이터로 흘렀다 (gutenberg-103 기준 300개 중 86개가 다문장 대사; 음성 배정 씬 164 → 304).
+
+---
+
+## 7.10 Sleep Classics 오디오 파이프라인 계약 (2026-07-26 개정)
+
+`sleep-classics-tts.mjs` → `sleep-classics-assemble.mjs` 경로의 **불변 계약**이다.
+
+### 7.10.1 타임라인이 곧 오디오다 (Timeline-Is-Truth)
+
+`audio-timeline.json`의 `startMs`/`endMs`는 **실제 렌더링된 나레이션과 일치해야 한다.**
+- 씬 사이 간격은 **문장 경계 0.6초 / 강제 분할 연속 청크 0.05초**이며, 이 간격은 조립 시 **실제 무음 오디오로 삽입**된다 (`buildAudioConcatPlan`).
+- 조립은 병합 결과를 `ffprobe`로 재측정하여 타임라인과의 오차가 **500ms를 초과하면 실패**시킨다. 자막이 어긋난 영상을 산출하는 것보다 실패가 낫다.
+- 과거 회귀: 갭을 타임라인에만 반영하고 `-c copy`로 WAV를 붙여, 108.87분 타임라인 대비 실제 오디오가 104.63분이 되어 자막이 최대 **4분 24초** 앞섰다.
+
+### 7.10.2 무음은 엔진이 아니라 타임라인이 소유한다
+
+- 합성 호출에 `--silence-duration 0.05`를 지정하고, 생성된 씬 WAV는 앞뒤 무음을 **양방향 `silenceremove`로 트림**한 뒤 duration을 재측정한다 (30ms 온셋 가드 유지).
+- 트림 실패 또는 결과가 빈 클립이면 원본을 보존한다(오디오 유실 금지).
+- 과거 회귀: 씬당 앞 ~0.55초 + 뒤 ~0.6초 패딩이 431씬에 누적되어 약 7.4분의 정적을 만들었고, 낭독이 늘어지는 주된 원인이었다.
+
+### 7.10.3 발화속도 캘리브레이션
+
+`charsPerMinute`는 **공백 제외 한국어 글자수 ÷ 전체 타임라인 분(나레이션 + 간격)** 기준이다. 트림 후 실측 271자/분으로 프로필의 **270이 정확함을 확인**했다(`speechRateCalibration`). 트림 전에는 패딩 때문에 253으로 관측되므로 **반드시 트림 이후에 측정**한다.
+
+### 7.10.4 합성 경로 · 재개 · 잔재 정리
+
+- **HTTP 우선:** `supertonic.baseUrl`의 `/health`가 응답하면 `POST /api/tts`를 사용한다 (실측 4.65초/씬). 미기동 시 CLI 폴백 (6.8초/씬 — 씬마다 ONNX 모델 재로드).
+- **재개(기본값):** `audio/scene-index.json`이 `sha256(text|voice|speed|totalStep)` 키로 클립의 신원을 기록한다. 키가 일치하고 WAV가 존재할 때만 재사용하며, 대본이 수정되면 자동으로 재합성한다. `--force`로 전량 재합성.
+- **잔재 정리:** 현재 대본이 참조하지 않는 `scene-NNNN.wav|txt`는 실행 끝에 삭제한다 (과거 한 잡에 431씬 대비 2,513개 WAV가 잔류).
+- **실행 리포트:** `tts-report.json` (실패 씬, 제거된 무음, 실측 발화속도, 사용 엔진, 재사용 씬 수).
 
 ---
 

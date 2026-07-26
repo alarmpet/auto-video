@@ -260,3 +260,97 @@ test("startTtsServer reports failure instead of a fake pid when unconfigured", a
   assert.ok(r.error);
   assert.equal(r.pid, undefined);
 });
+
+// readScriptText applied the source→Korean compression ratio (0.39) to script.txt, which is
+// ALREADY the adapted Korean text. The preview modal therefore reported 39% of the real
+// runtime — a 106-minute audiobook showed as ~41 minutes.
+test("readScriptText estimates runtime from the adapted text without re-applying compression", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-est-"));
+  try {
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(dir, { recursive: true });
+    // 27,000 non-whitespace Korean chars at the profile's 270 chars/min == 100 minutes.
+    await writeFile(join(dir, "script.txt"), "가".repeat(27000), "utf8");
+
+    const r = readScriptText({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(r.ok, true);
+    assert.equal(r.estMinutes, 100);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("readScriptText ignores whitespace when counting, matching the QA length budget", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-est2-"));
+  try {
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "script.txt"), ("가".repeat(9) + "\n").repeat(3000), "utf8");
+
+    const r = readScriptText({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(r.spokenChars, 27000, "newlines are not spoken");
+    assert.equal(r.estMinutes, 100);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("recommendBooks derives its runtime estimate from the profile, not a hardcoded ratio", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-ratio-"));
+  try {
+    const gut = join(ws, "data/yadam/corpus/raw/books.gutenberg/gutenberg-1342");
+    await mkdir(gut, { recursive: true });
+    await mkdir(join(ws, "config/profiles"), { recursive: true });
+    // A deliberately non-default profile: if the ratio were hardcoded this would not move.
+    await writeFile(
+      join(ws, "config/profiles/sleep-classics.json"),
+      JSON.stringify({ adaptation: { sourceCompressionRatio: 0.5, charsPerMinute: 200, defaultTargetMinutes: 120 } }),
+      "utf8"
+    );
+    await writeFile(join(gut, "source.txt"), "x".repeat(400000), "utf8");
+
+    const r = recommendBooks(ws);
+    const book = r.books.find(b => b.bookId === "gutenberg-1342");
+    // 400,000 * 0.5 / 200 = 1000 minutes
+    assert.equal(book.estMinutes, 1000);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+// A 533-minute book targeted at 120 minutes serialises into 5 parts, but the console pinned
+// Part to 1, so 77% of the book was dropped with nothing said about it.
+test("recommendBooks reports how many parts a book actually splits into", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-parts-"));
+  try {
+    const gut = join(ws, "data/yadam/corpus/raw/books.gutenberg/gutenberg-1342");
+    await mkdir(gut, { recursive: true });
+    await mkdir(join(ws, "config/profiles"), { recursive: true });
+    await writeFile(
+      join(ws, "config/profiles/sleep-classics.json"),
+      JSON.stringify({ adaptation: { sourceCompressionRatio: 0.4, charsPerMinute: 250, defaultTargetMinutes: 120 } }),
+      "utf8"
+    );
+    // 0.4 * 375,000 / 250 = 600 estimated minutes -> 5 parts at a 120-minute target.
+    await writeFile(join(gut, "source.txt"), "x".repeat(375000), "utf8");
+
+    const r = recommendBooks(ws, { targetMinutes: 120 });
+    const book = r.books.find(b => b.bookId === "gutenberg-1342");
+    assert.equal(book.estMinutes, 600);
+    assert.equal(book.estParts, 5);
+    assert.equal(book.mode, "abridged-night");
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+// The session branch short-circuited before the engine-support check, so an unsupported
+// voice could still be injected for the current session and quietly synthesized as M4.
+test("selectVoice refuses an engine-unsupported voice in session scope too", () => {
+  const r = selectVoice({ workspaceRoot: process.cwd(), voiceId: "M6", scope: "session" });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /M4/);
+
+  const after = getVoices(process.cwd());
+  assert.notEqual(after.selectedVoice, "M6");
+});
