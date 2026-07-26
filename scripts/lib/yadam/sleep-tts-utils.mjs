@@ -154,7 +154,45 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
   return scenes;
 }
 
-export function generateAudioTimeline({ scenes, silenceSec = 0.6, continuationSilenceSec = 0.15 }) {
+/**
+ * Sleep-pacing gaps between scenes, in seconds.
+ *
+ * These are the *only* silences in the merged narration: the synthesizer is told to add
+ * almost none of its own and each scene WAV is trimmed (see buildSilenceTrimFilter), so
+ * what is planned here is exactly what the listener hears. Before trimming, Supertonic
+ * padded every scene with ~0.55s of head and ~0.6s of tail silence, which stacked into
+ * roughly 8 minutes of dead air across a 431-scene book and made the reading drag.
+ *
+ * A forced-split continuation is the middle of one sentence, so it gets a near-zero gap;
+ * a real sentence boundary gets the slow, deliberate pause the format is built around.
+ */
+export const SENTENCE_SILENCE_SEC = 0.6;
+export const CONTINUATION_SILENCE_SEC = 0.05;
+
+/** dB floor treated as silence when trimming. The measured noise floor sits below -38 dB. */
+export const SILENCE_TRIM_THRESHOLD_DB = -45;
+/** Head/tail silence deliberately preserved so consonant onsets are never clipped. */
+export const SILENCE_TRIM_KEEP_MS = 30;
+
+/**
+ * ffmpeg filter that strips leading and trailing silence from a synthesized scene.
+ * `silenceremove` only trims the head, so the clip is reversed and run through a second
+ * time to reach the tail, then reversed back.
+ */
+export function buildSilenceTrimFilter({
+  thresholdDb = SILENCE_TRIM_THRESHOLD_DB,
+  keepMs = SILENCE_TRIM_KEEP_MS
+} = {}) {
+  const keepSec = (keepMs / 1000).toFixed(3);
+  const pass = `silenceremove=start_periods=1:start_duration=0:start_threshold=${thresholdDb}dB:start_silence=${keepSec}:detection=peak`;
+  return `${pass},areverse,${pass},areverse`;
+}
+
+export function generateAudioTimeline({
+  scenes,
+  silenceSec = SENTENCE_SILENCE_SEC,
+  continuationSilenceSec = CONTINUATION_SILENCE_SEC
+}) {
   if (!Array.isArray(scenes)) return [];
   const validScenes = scenes.filter(s => s.wavPath !== null && (s.durationSec === undefined || s.durationSec > 0));
   let currentMs = 0;

@@ -4,10 +4,60 @@
  * Synthesizes script.json into scene WAV audio files and builds audio-timeline.json.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { splitScriptIntoTtsScenes, generateAudioTimeline, MAX_TTS_CHAR_LIMIT } from "./lib/yadam/sleep-tts-utils.mjs";
+import {
+  splitScriptIntoTtsScenes,
+  generateAudioTimeline,
+  MAX_TTS_CHAR_LIMIT,
+  buildSilenceTrimFilter,
+  SENTENCE_SILENCE_SEC,
+  CONTINUATION_SILENCE_SEC
+} from "./lib/yadam/sleep-tts-utils.mjs";
+
+/**
+ * Silence the synthesizer is allowed to pad each clip with. Pacing is owned by the
+ * timeline (SENTENCE_SILENCE_SEC / CONTINUATION_SILENCE_SEC), not by the engine — the
+ * engine default of 0.3s stacked with its own head/tail padding into minutes of dead air.
+ */
+const ENGINE_SILENCE_DURATION_SEC = 0.05;
+
+/** Fallback Supertonic install used when host.local.json has no supertonic.cli block. */
+const DEFAULT_SUPERTONIC_PY = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\.venv-win\\Scripts\\python.exe";
+const DEFAULT_SUPERTONIC_CLI = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\src\\supertonic3_cli.py";
+
+function probeDurationSec(wavPath) {
+  const out = execSync(
+    `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${wavPath}"`,
+    { encoding: "utf8" }
+  );
+  const parsed = parseFloat(out.trim());
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Strips the engine's head/tail padding in place. Returns true when the clip was replaced;
+ * a failure leaves the untrimmed clip alone so a bad filter can never lose audio.
+ */
+function trimSilenceInPlace(wavPath) {
+  const tmpPath = `${wavPath}.trim.wav`;
+  try {
+    execSync(`ffmpeg -y -v error -i "${wavPath}" -af "${buildSilenceTrimFilter()}" -c:a pcm_s16le "${tmpPath}"`, { stdio: "pipe" });
+    if (!existsSync(tmpPath)) return false;
+    // A filter that ate the whole clip means the thresholds are wrong for this voice —
+    // keep the original rather than emitting an empty scene.
+    if (!(probeDurationSec(tmpPath) > 0)) {
+      rmSync(tmpPath, { force: true });
+      return false;
+    }
+    renameSync(tmpPath, wavPath);
+    return true;
+  } catch {
+    rmSync(tmpPath, { force: true });
+    return false;
+  }
+}
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -35,16 +85,15 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
     throw new Error(`script.json not found at ${scriptJsonPath}. Run adaptation script generation first.`);
   }
 
-  // Load host config for selected voice
+  // Load host config for the selected voice and the Supertonic install paths.
   let voiceId = voiceOverride || "M1";
+  let hostConfig = {};
   const hostConfigPath = join(workspaceRoot, "config/host.local.json");
-  if (!voiceOverride && existsSync(hostConfigPath)) {
-    try {
-      const cfg = JSON.parse(readFileSync(hostConfigPath, "utf8"));
-      if (cfg?.sleepClassics?.tts?.voice) {
-        voiceId = cfg.sleepClassics.tts.voice;
-      }
-    } catch {}
+  if (existsSync(hostConfigPath)) {
+    try { hostConfig = JSON.parse(readFileSync(hostConfigPath, "utf8")); } catch {}
+  }
+  if (!voiceOverride && hostConfig?.sleepClassics?.tts?.voice) {
+    voiceId = hostConfig.sleepClassics.tts.voice;
   }
 
   console.log(`[sc-tts] Starting TTS synthesis for ${dirName} (Narrator Voice: ${voiceId})...`);
@@ -67,11 +116,14 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
   const audioDir = join(exportDir, "audio");
   mkdirSync(audioDir, { recursive: true });
 
-  const pyExec = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\.venv-win\\Scripts\\python.exe";
-  const pyCli = "C:\\Users\\petbl\\supertonic3-local-tts-20260517-r4\\supertonic3-local-tts\\src\\supertonic3_cli.py";
+  const pyExec = hostConfig?.supertonic?.cli?.pythonExecutable || DEFAULT_SUPERTONIC_PY;
+  const pyCli = hostConfig?.supertonic?.cli?.scriptPath || DEFAULT_SUPERTONIC_CLI;
 
   const processedScenes = [];
   const failedScenes = [];
+  let trimmedCount = 0;
+  let rawDurationSec = 0;
+  let trimmedDurationSec = 0;
 
   const resolveBaseVoice = (vid) => {
     if (["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].includes(vid)) return vid;
@@ -98,19 +150,19 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
       const sceneVoice = sc.voiceId || voiceId;
       const baseVoice = resolveBaseVoice(sceneVoice);
 
-      const cmd = `"${pyExec}" "${pyCli}" --input "${txtPath}" --output "${wavPath}" --voice "${baseVoice}" --speed 0.9 --total-step 8`;
+      const cmd = `"${pyExec}" "${pyCli}" --input "${txtPath}" --output "${wavPath}" --voice "${baseVoice}" --speed 0.9 --total-step 8 --silence-duration ${ENGINE_SILENCE_DURATION_SEC}`;
       execSync(cmd, { stdio: "pipe" });
 
       if (!existsSync(wavPath)) {
         throw new Error("wav output file was not created");
       }
 
-      // Measure duration with ffprobe if available or estimate
-      let durationSec = 4.0;
-      try {
-        const probeOut = execSync(`ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${wavPath}"`, { encoding: "utf8" });
-        durationSec = parseFloat(probeOut.trim()) || 4.0;
-      } catch {}
+      // Strip the engine's head/tail padding, then measure what is actually left — the
+      // timeline owns pacing, so its durations must describe trimmed audio.
+      rawDurationSec += probeDurationSec(wavPath) || 0;
+      if (trimSilenceInPlace(wavPath)) trimmedCount++;
+      const durationSec = probeDurationSec(wavPath) || 4.0;
+      trimmedDurationSec += durationSec;
 
       processedScenes.push({ ...sc, durationSec, wavPath });
     } catch (err) {
@@ -122,16 +174,48 @@ export function runSleepClassicsTts({ workspaceRoot = process.cwd(), book, minut
   }
 
   // Generate audio-timeline.json
-  const timeline = generateAudioTimeline({ scenes: processedScenes, silenceSec: 0.6 });
+  const timeline = generateAudioTimeline({
+    scenes: processedScenes,
+    silenceSec: SENTENCE_SILENCE_SEC,
+    continuationSilenceSec: CONTINUATION_SILENCE_SEC
+  });
   const timelinePath = join(exportDir, "audio-timeline.json");
   writeFileSync(timelinePath, JSON.stringify(timeline, null, 2) + "\n", "utf8");
 
+  // Persist a machine-readable run report: failed scenes used to exist only in stdout,
+  // and the measured speech rate is what charsPerMinute should be calibrated against.
+  // Measured on the same basis as profile.adaptation.charsPerMinute: non-whitespace Korean
+  // characters over the *whole* runtime (narration + sleep-pacing gaps), not narration alone.
+  const spokenChars = processedScenes.reduce((a, s) => a + (s.wavPath ? s.text.replace(/\s+/g, "").length : 0), 0);
+  const timelineSec = timeline.length ? timeline[timeline.length - 1].endMs / 1000 : 0;
+  const measuredCharsPerMinute = timelineSec > 0
+    ? Math.round((spokenChars / timelineSec) * 60)
+    : null;
+  const report = {
+    book, minutes, part,
+    voiceId,
+    totalScenes: scenes.length,
+    synthesizedScenes: processedScenes.filter(s => s.wavPath).length,
+    failedScenes,
+    trimmedScenes: trimmedCount,
+    silenceRemovedSec: Math.round((rawDurationSec - trimmedDurationSec) * 10) / 10,
+    narrationSec: Math.round(trimmedDurationSec * 10) / 10,
+    timelineSec: Math.round(timelineSec * 10) / 10,
+    spokenChars,
+    measuredCharsPerMinute,
+    charsPerMinuteBasis: "non-whitespace chars / full timeline minutes",
+    generatedAt: new Date().toISOString()
+  };
+  writeFileSync(join(exportDir, "tts-report.json"), JSON.stringify(report, null, 2) + "\n", "utf8");
+
+  console.log(`[sc-tts] 무음 트림: ${trimmedCount}/${processedScenes.length}씬, ${report.silenceRemovedSec}초(${(report.silenceRemovedSec / 60).toFixed(1)}분) 제거`);
+  console.log(`[sc-tts] 실측 발화속도 ${measuredCharsPerMinute}자/분 · 낭독 ${(report.narrationSec / 60).toFixed(1)}분 · 타임라인 ${(report.timelineSec / 60).toFixed(1)}분`);
   if (failedScenes.length > 0) {
     console.warn(`[sc-tts] ${failedScenes.length}/${scenes.length} scene(s) failed to synthesize.`);
   } else {
     console.log(`[sc-tts] TTS synthesis complete for ${dirName}. Timeline saved to ${timelinePath}`);
   }
-  return { ok: failedScenes.length === 0, exportDir, timelinePath, totalScenes: scenes.length, failedScenes };
+  return { ok: failedScenes.length === 0, exportDir, timelinePath, totalScenes: scenes.length, failedScenes, report };
 }
 
 if (process.argv[1] && process.argv[1].endsWith("sleep-classics-tts.mjs")) {

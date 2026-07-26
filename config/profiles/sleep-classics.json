@@ -23,6 +23,16 @@
       "requireDisclosure": true
     },
     "compressionCalibration": { "measuredAt": "2026-07-23", "book": "gutenberg-1342", "sampleChapters": 7, "measuredRatio": 0.389 },
+    "speechRateCalibration": {
+      "measuredAt": "2026-07-26",
+      "book": "gutenberg-103",
+      "sampleScenes": 431,
+      "voice": "F3",
+      "ttsSpeed": 0.9,
+      "measuredCharsPerMinute": 271,
+      "basis": "non-whitespace Korean chars over the full timeline (trimmed narration + sleep-pacing gaps)",
+      "note": "Confirms charsPerMinute: 270. Measured only after silence trimming — untrimmed clips carried ~1.0s of engine head/tail padding per scene, which depressed the effective rate to 253."
+    },
     "continuityAnchorChars": 200,
     "polishBoundaryChars": 300
   },

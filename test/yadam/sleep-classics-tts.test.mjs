@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { splitScriptIntoTtsScenes, generateAudioTimeline } from "../../scripts/lib/yadam/sleep-tts-utils.mjs";
+import { splitScriptIntoTtsScenes, generateAudioTimeline, MAX_TTS_CHAR_LIMIT, buildSilenceTrimFilter, SENTENCE_SILENCE_SEC, CONTINUATION_SILENCE_SEC } from "../../scripts/lib/yadam/sleep-tts-utils.mjs";
 
 test("splitScriptIntoTtsScenes splits script segments deterministically on sentence boundaries", () => {
   const scriptJson = [
@@ -29,4 +29,90 @@ test("generateAudioTimeline builds audio-timeline.json structure with exact timi
   assert.equal(timeline[0].endMs, 4500);
   assert.equal(timeline[1].startMs, 5100);
   assert.equal(timeline[1].endMs, 10100);
+});
+
+test("splitScriptIntoTtsScenes enforces MAX_TTS_CHAR_LIMIT on unpunctuated blocks (ONNX overflow fix)", () => {
+  // Reproduction of exports/sleep-classics-gutenberg-103-120min-part1 scene-0009:
+  // a Table-of-Contents block with newline-separated lines but no sentence punctuation.
+  const tocLines = Array.from({ length: 39 }, (_, i) =>
+    `제${i + 1}장 이야기가 끝없이 이어지고 등장인물들이 계속해서 새로운 모험을 떠나는 아주 긴 챕터 제목입니다`
+  );
+  const tocText = `차례\n\n${tocLines.join("\n")}`;
+  assert.ok(tocText.length > MAX_TTS_CHAR_LIMIT * 5, "fixture should be much longer than the limit");
+
+  const scriptJson = [{ segmentId: "gutenberg-103:ch0000", chunkId: "chunk", text: tocText }];
+  const scenes = splitScriptIntoTtsScenes(scriptJson);
+
+  assert.ok(scenes.length > 1, "should be split into multiple scenes");
+  for (const sc of scenes) {
+    assert.ok(sc.text.length <= MAX_TTS_CHAR_LIMIT, `${sc.sceneId} exceeds limit: ${sc.text.length} chars`);
+    assert.ok(sc.text.trim().length > 0, "no empty chunks");
+  }
+  // First chunk of a sentence is not a continuation; subsequent forced chunks are.
+  assert.equal(scenes[0].isContinuation, false);
+  assert.ok(scenes.some(sc => sc.isContinuation === true), "expects at least one forced-split continuation chunk");
+});
+
+test("splitScriptIntoTtsScenes hard-slices pathological text with no spaces or punctuation", () => {
+  const noBoundaries = "가".repeat(500); // single unbroken run, no spaces/newlines/punctuation
+  const scriptJson = [{ segmentId: "x", chunkId: "x", text: noBoundaries }];
+  const scenes = splitScriptIntoTtsScenes(scriptJson);
+
+  assert.ok(scenes.length >= 3);
+  for (const sc of scenes) {
+    assert.ok(sc.text.length <= MAX_TTS_CHAR_LIMIT);
+  }
+  assert.equal(scenes.map(s => s.text).join(""), noBoundaries);
+});
+
+test("generateAudioTimeline shortens silence before forced-split continuation chunks", () => {
+  const scenes = [
+    { sceneId: "scene-0001", segmentId: "s", text: "첫 부분", durationSec: 2.0, isContinuation: false },
+    { sceneId: "scene-0002", segmentId: "s", text: "이어지는 부분", durationSec: 2.0, isContinuation: true },
+    { sceneId: "scene-0003", segmentId: "s", text: "다음 문장", durationSec: 2.0, isContinuation: false }
+  ];
+
+  const timeline = generateAudioTimeline({ scenes, silenceSec: 0.6, continuationSilenceSec: 0.15 });
+  // gap after scene-0001 (before a continuation chunk) should be the short 0.15s gap
+  assert.equal(timeline[1].startMs, timeline[0].endMs + 150);
+  // gap after scene-0002 (before a non-continuation, real sentence boundary) should be the full 0.6s gap
+  assert.equal(timeline[2].startMs, timeline[1].endMs + 600);
+});
+
+// ---- pacing (M2) ----
+// Supertonic pads every synthesized clip with ~0.55s of head and ~0.6s of tail silence
+// (measured with ffmpeg silencedetect on gutenberg-103). Across 431 scenes that is ~8 min
+// of dead air on top of the planned gaps, and it is the main reason the narration dragged.
+
+test("buildSilenceTrimFilter trims both ends and keeps a small onset guard", () => {
+  const filter = buildSilenceTrimFilter();
+
+  const passes = filter.split(",areverse");
+  assert.equal(filter.split("silenceremove").length - 1, 2, "head pass + reversed tail pass");
+  assert.ok(filter.endsWith("areverse"), "clip must be restored to forward order");
+  assert.ok(filter.includes("start_threshold=-45dB"));
+  assert.ok(filter.includes("start_silence=0.030"), "never clip the consonant onset");
+  assert.ok(filter.includes("detection=peak"));
+  assert.equal(passes[0], passes[1].replace(/^,/, ""), "both passes use identical settings");
+});
+
+test("buildSilenceTrimFilter accepts overrides", () => {
+  const filter = buildSilenceTrimFilter({ thresholdDb: -50, keepMs: 10 });
+  assert.ok(filter.includes("start_threshold=-50dB"));
+  assert.ok(filter.includes("start_silence=0.010"));
+});
+
+test("generateAudioTimeline defaults to sleep pacing with a near-zero continuation gap", () => {
+  assert.equal(SENTENCE_SILENCE_SEC, 0.6);
+  assert.equal(CONTINUATION_SILENCE_SEC, 0.05);
+
+  const scenes = [
+    { sceneId: "scene-0001", segmentId: "s", text: "첫 부분", durationSec: 2.0, isContinuation: false },
+    { sceneId: "scene-0002", segmentId: "s", text: "이어지는 부분", durationSec: 2.0, isContinuation: true },
+    { sceneId: "scene-0003", segmentId: "s", text: "다음 문장", durationSec: 2.0, isContinuation: false }
+  ];
+
+  const timeline = generateAudioTimeline({ scenes });
+  assert.equal(timeline[1].startMs - timeline[0].endMs, 50, "mid-sentence fragments rejoin almost seamlessly");
+  assert.equal(timeline[2].startMs - timeline[1].endMs, 600, "sentence boundaries keep the slow sleep pause");
 });
