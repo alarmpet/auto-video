@@ -89,9 +89,16 @@ async function fetchRecommendations() {
       row.style.cssText = "display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #223;";
       const okColor = b.clearance === "ACCEPT" ? "#3fb950" : b.clearance === "REVIEW" ? "#d29922" : "#f85149";
       const modeBadge = b.mode === "faithful-single" ? "완독" : "축약완결";
+      const hint = b.voiceModeHint;
+      const voiceBadge = hint
+        ? (hint.recommend === "multi"
+            ? `<span class="muted" style="font-size:11px;color:#e3b341;" title="원문 기준 사전 추정 (대사 비중 ${(hint.dialogueRatio * 100).toFixed(1)}%)">🎭 다중성우 예상</span>`
+            : `<span class="muted" style="font-size:11px;" title="원문 기준 사전 추정">🎙️ 단일 내레이터 예상</span>`)
+        : "";
       row.innerHTML = `<span style="color:${okColor};font-size:11px;">${b.clearance}</span>
         <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${b.title}">${b.title}</span>
-        <span class="muted" style="font-size:11px;">[${modeBadge}] ~${b.estMinutes || 120}분</span>`;
+        <span class="muted" style="font-size:11px;">[${modeBadge}] ~${b.estMinutes || 120}분</span>
+        ${voiceBadge}`;
       const btn = document.createElement("button");
       btn.className = "secondary";
       btn.textContent = "이 도서로";
@@ -103,6 +110,12 @@ async function fetchRecommendations() {
         if (b.authorDeath != null) $("scAuthorDeath").value = b.authorDeath;
         if (b.firstPub != null) $("scFirstPub").value = b.firstPub;
         log(`도서 선택: ${b.title} (${b.bookId})`);
+        // Pre-generation hint: only nudges the *display* while mode stays "auto" —
+        // the actual decision is still recomputed for real after adaptation (§7).
+        const voiceModeSel = $("scVoiceMode");
+        if (voiceModeSel && voiceModeSel.value === "auto" && hint) {
+          log(`성우 모드 사전 힌트: ${hint.recommend === "multi" ? "다중 성우 예상" : "단일 내레이터 예상"} (원문 대사 비중 ${(hint.dialogueRatio * 100).toFixed(1)}%, 실제 판정은 대본 생성 후 확정)`);
+        }
       });
       row.appendChild(btn);
       box.appendChild(row);
@@ -194,11 +207,25 @@ $("scBtnScript").addEventListener("click", async () => {
 
 // ---- 3) 음성 ----
 $("scBtnTtsServer").addEventListener("click", async () => {
-  log("Supertonic 서버 기동 요청…");
-  showToast({ id: "sc-tts-server", title: "Supertonic 서버 기동 요청…", status: "pending" });
-  const r = await api("/api/actions/sc/tts-server", { method: "POST" });
-  log(r.ok ? `Supertonic 기동됨 (pid ${r.pid}). /health 준비 대기.` : `실패: ${r.error}`);
-  updateToast("sc-tts-server", { title: r.ok ? `Supertonic 기동됨 (pid ${r.pid})` : `실패: ${r.error}`, status: r.ok ? "done" : "failed" });
+  const btn = $("scBtnTtsServer");
+  // The server answers only once /health is up (model load can take tens of seconds), so
+  // lock the button for the whole round-trip instead of letting it be clicked repeatedly.
+  btn.disabled = true;
+  log("Supertonic 서버 기동 요청… (/health 준비까지 최대 90초)");
+  showToast({ id: "sc-tts-server", title: "Supertonic 기동 중… (모델 로드 대기)", status: "running" });
+  try {
+    const r = await api("/api/actions/sc/tts-server", { method: "POST" });
+    if (r.ok) {
+      const how = r.alreadyRunning ? "이미 기동되어 있음" : `기동 완료 (pid ${r.pid})`;
+      log(`Supertonic 준비됨 — ${how} @ ${r.baseUrl}`);
+      updateToast("sc-tts-server", { title: `Supertonic 준비됨 (${how})`, status: "done" });
+    } else {
+      log(`Supertonic 기동 실패: ${r.error}${r.logTail ? `\n${r.logTail}` : ""}`);
+      updateToast("sc-tts-server", { title: `Supertonic 기동 실패: ${r.error}`, status: "failed" });
+    }
+  } finally {
+    btn.disabled = false;
+  }
 });
 $("scBtnTts").addEventListener("click", async () => {
   const book = $("scBook").value.trim();

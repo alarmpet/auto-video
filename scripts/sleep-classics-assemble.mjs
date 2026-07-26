@@ -7,7 +7,50 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
-import { generateSrtFromTimeline } from "./lib/yadam/sleep-assemble-utils.mjs";
+import { generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan } from "./lib/yadam/sleep-assemble-utils.mjs";
+
+/** Max tolerated difference between the rendered narration and the timeline it was planned from. */
+const DRIFT_TOLERANCE_MS = 500;
+
+function probeDurationMs(path) {
+  const out = execSync(
+    `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${path}"`,
+    { encoding: "utf8" }
+  );
+  return Math.round(parseFloat(out.trim()) * 1000);
+}
+
+/** Reads the PCM layout of a reference scene WAV so generated silence concats bit-for-bit. */
+function probeWavFormat(path) {
+  const out = execSync(
+    `ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels -of default=noprint_wrappers=1:nokey=1 "${path}"`,
+    { encoding: "utf8" }
+  );
+  const [sampleRate, channels] = out.trim().split(/\s+/).map(Number);
+  return { sampleRate: sampleRate || 44100, channels: channels || 1 };
+}
+
+/**
+ * Materialises one silence WAV per distinct gap length. The timeline reserves these gaps
+ * and the captions are timed against them, so they have to exist as real audio — see
+ * buildAudioConcatPlan.
+ */
+function renderSilenceFiles({ entries, gapsDir, format }) {
+  mkdirSync(gapsDir, { recursive: true });
+  const paths = new Map();
+  for (const durationMs of new Set(entries.filter(e => e.kind === "silence").map(e => e.durationMs))) {
+    const path = join(gapsDir, `gap-${durationMs}ms.wav`);
+    if (!existsSync(path)) {
+      execSync(
+        `ffmpeg -y -f lavfi -i anullsrc=r=${format.sampleRate}:cl=${format.channels === 1 ? "mono" : "stereo"} ` +
+        `-t ${(durationMs / 1000).toFixed(3)} -c:a pcm_s16le "${path}"`,
+        { stdio: "pipe" }
+      );
+    }
+    paths.set(durationMs, path);
+  }
+  return paths;
+}
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -35,15 +78,32 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
 
   console.log(`[sc-assemble] Assembling video for ${dirName}...`);
 
-  const timeline = JSON.parse(readFileSync(timelinePath, "utf8"));
-  
-  // 1. Generate captions.srt
+  const rawTimeline = JSON.parse(readFileSync(timelinePath, "utf8"));
+  const audioDir = join(exportDir, "audio");
+
+  // 1. Plan the merged narration. The timeline's inter-scene gaps must be rendered as real
+  //    silence, otherwise the audio ends up shorter than the timeline and the burned-in
+  //    captions drift ahead of the narration.
+  const plan = buildAudioConcatPlan(rawTimeline, { fileExists: existsSync });
+  if (plan.entries.length === 0) {
+    throw new Error(`no scene audio found for ${dirName}. Run TTS synthesis first.`);
+  }
+  if (plan.droppedSceneIds.length > 0) {
+    console.warn(`[sc-assemble] ${plan.droppedSceneIds.length} scene(s) had no audio and were dropped: ${plan.droppedSceneIds.slice(0, 5).join(", ")}${plan.droppedSceneIds.length > 5 ? "…" : ""}`);
+  }
+  const timeline = plan.timeline;
+  if (plan.retimed) {
+    writeFileSync(timelinePath, JSON.stringify(timeline, null, 2) + "\n", "utf8");
+    console.log(`[sc-assemble] audio-timeline.json retimed to match the scenes that actually exist.`);
+  }
+
+  // 2. Generate captions.srt from the same timeline the audio is built from.
   const srtContent = generateSrtFromTimeline(timeline);
   const srtPath = join(exportDir, "captions.srt");
   writeFileSync(srtPath, srtContent, "utf8");
   console.log(`[sc-assemble] Captions saved to ${srtPath}`);
 
-  // 2. Locate ambient background image or use fallback color
+  // 3. Locate ambient background image or use fallback color
   const ambientDir = join(workspaceRoot, "data/sleep-classics/ambient");
   let bgImagePath = null;
   if (existsSync(ambientDir)) {
@@ -55,22 +115,32 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
     } catch {}
   }
 
-  // 3. Concat audio WAVs
-  const audioDir = join(exportDir, "audio");
+  // 4. Concat scene WAVs with the timeline's gaps rendered as real silence.
   const concatListPath = join(audioDir, "concat.txt");
-  const wavFiles = timeline.map(item => item.wavPath).filter(p => p && existsSync(p));
+  const format = probeWavFormat(plan.entries.find(e => e.kind === "scene").path);
+  const silencePaths = renderSilenceFiles({ entries: plan.entries, gapsDir: join(audioDir, ".gaps"), format });
 
-  const concatLines = wavFiles.map(p => `file '${p.replace(/\\/g, "/")}'`);
+  const concatLines = plan.entries.map(e => {
+    const p = e.kind === "scene" ? e.path : silencePaths.get(e.durationMs);
+    return `file '${p.replace(/\\/g, "/")}'`;
+  });
   writeFileSync(concatListPath, concatLines.join("\n") + "\n", "utf8");
 
   const fullAudioWav = join(exportDir, "full_narration.wav");
-  try {
-    execSync(`ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${fullAudioWav}"`, { stdio: "pipe" });
-  } catch (err) {
-    console.warn(`[sc-assemble] Audio concat fallback: ${err.message}`);
-  }
+  execSync(`ffmpeg -y -f concat -safe 0 -i "${concatListPath}" -c copy "${fullAudioWav}"`, { stdio: "pipe" });
 
-  // 4. Build CapCut PC Draft Project
+  // Fail loudly rather than shipping a video whose captions are out of sync.
+  const renderedMs = probeDurationMs(fullAudioWav);
+  const driftMs = renderedMs - plan.expectedDurationMs;
+  if (Math.abs(driftMs) > DRIFT_TOLERANCE_MS) {
+    throw new Error(
+      `narration/timeline drift ${(driftMs / 1000).toFixed(2)}s exceeds ${DRIFT_TOLERANCE_MS}ms ` +
+      `(rendered ${(renderedMs / 1000).toFixed(2)}s vs timeline ${(plan.expectedDurationMs / 1000).toFixed(2)}s)`
+    );
+  }
+  console.log(`[sc-assemble] 나레이션 병합 완료: ${(renderedMs / 60000).toFixed(2)}분 (자막 동기 오차 ${driftMs}ms)`);
+
+  // 5. Build CapCut PC Draft Project
   const capcutDraftDir = join(exportDir, "capcut-draft");
   mkdirSync(capcutDraftDir, { recursive: true });
 
@@ -88,18 +158,20 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
   writeFileSync(join(capcutDraftDir, "draft_meta.json"), JSON.stringify(capcutDraftMeta, null, 2) + "\n", "utf8");
   console.log(`[sc-assemble] CapCut PC 드래프트 생성 완료: ${capcutDraftDir}`);
 
-  // 5. Assemble local video.mp4 via ffmpeg (Quick preview fallback)
+  // 6. Assemble local video.mp4 via ffmpeg (Quick preview fallback), captions burned in
   const videoMp4Path = join(exportDir, "video.mp4");
-  
+  const escapedSrtPath = escapeSrtPathForFfmpeg(srtPath);
+  const subtitleFilter = `subtitles='${escapedSrtPath}':force_style='FontName=Malgun Gothic,FontSize=20,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=1,Outline=1'`;
+
   try {
     let cmd = "";
     if (bgImagePath && existsSync(bgImagePath)) {
-      cmd = `ffmpeg -y -loop 1 -i "${bgImagePath}" -i "${fullAudioWav}" -c:v libx264 -tune stillimage -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
+      cmd = `ffmpeg -y -loop 1 -i "${bgImagePath}" -i "${fullAudioWav}" -vf "${subtitleFilter}" -c:v libx264 -tune stillimage -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
     } else {
-      cmd = `ffmpeg -y -f lavfi -i color=c=0x0a0a1a:s=1920x1080:r=25 -i "${fullAudioWav}" -c:v libx264 -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
+      cmd = `ffmpeg -y -f lavfi -i color=c=0x0a0a1a:s=1920x1080:r=25 -i "${fullAudioWav}" -vf "${subtitleFilter}" -c:v libx264 -c:a aac -b:a 192500 -pix_fmt yuv420p -shortest "${videoMp4Path}"`;
     }
     execSync(cmd, { stdio: "pipe" });
-    console.log(`[sc-assemble] ffmpeg 미리보기 영상 조립 완료: ${videoMp4Path}`);
+    console.log(`[sc-assemble] ffmpeg 미리보기 영상(자막 포함) 조립 완료: ${videoMp4Path}`);
   } catch (err) {
     console.warn(`[sc-assemble] Video render fallback: ${err.message}`);
   }

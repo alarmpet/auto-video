@@ -9,12 +9,15 @@
  */
 
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getLlmEngineStatus } from "../pipeline/llm-stage-runner.mjs";
 import { evaluatePdClearance } from "../yadam/corpus/pd-license-gate.mjs";
 import { getVoiceCatalog, selectVoiceNarrator } from "../yadam/voice-samples.mjs";
+import { estimateVoiceModeFromRawSource } from "../yadam/dialogue-extractor.mjs";
+import { buildPdLicenseNotice, filterForbiddenEfficacyClaims } from "../yadam/seo-prompt-template.mjs";
+import { preflightSupertonicHttp } from "../providers/supertonic-http.mjs";
 
 const ENGINE_IDS = ["codex-cli", "claude-cli", "grok-build-cli", "antigravity-cli"];
 
@@ -210,8 +213,15 @@ export function recommendBooks(workspaceRoot, options = {}) {
         licenseClass: "public_domain", translationOf: null, modernEditionRisk: "low"
       });
       let sizeChars = 0;
-      try { sizeChars = readFileSync(srcPath, "utf8").length; } catch {}
-      
+      let voiceModeHint = null;
+      try {
+        const raw = readFileSync(srcPath, "utf8");
+        sizeChars = raw.length;
+        // Free pre-generation hint (Tier A regex on the untranslated source) — lets
+        // the book list show "multi-voice likely" before any adaptation cost is spent.
+        voiceModeHint = estimateVoiceModeFromRawSource(raw);
+      } catch {}
+
       const existing = map.get(bookId) || {};
       const estMin = sizeChars ? Math.round((sizeChars * 0.39) / 270) : 120;
       map.set(bookId, {
@@ -229,7 +239,8 @@ export function recommendBooks(workspaceRoot, options = {}) {
         estMinutes: estMin,
         mode: estMin <= 180 ? "faithful-single" : "abridged-night",
         estParts: 1,
-        sourceUrl: existing.sourceUrl || ""
+        sourceUrl: existing.sourceUrl || "",
+        voiceModeHint: voiceModeHint || existing.voiceModeHint || null
       });
     }
   }
@@ -436,18 +447,94 @@ export function listGeneratedAudio({ workspaceRoot, book, minutes = 120, part = 
   return { ok: true, mode: "scenes", scenes };
 }
 
-export function startTtsServer({ workspaceRoot, hostConfig }) {
-  const cli = hostConfig?.supertonic?.cli;
-  if (!cli?.pythonExecutable || !cli?.scriptPath) {
-    return { ok: false, error: "supertonic.cli not configured in host.local.json" };
+/**
+ * Resolves how to launch the Supertonic HTTP server.
+ *
+ * `supertonic.cli.scriptPath` points at `supertonic3_cli.py`, a one-shot synthesizer that
+ * requires --input/--output and has no --serve flag. The long-running server is `app.py`
+ * next to it, which is what `supertonic.baseUrl` already points at.
+ */
+export function resolveSupertonicServerCommand(hostConfig) {
+  const st = hostConfig?.supertonic;
+  const cli = st?.cli;
+  const server = st?.server || {};
+  const pythonExecutable = server.pythonExecutable || cli?.pythonExecutable;
+  if (!pythonExecutable) {
+    return { ok: false, error: "supertonic.cli.pythonExecutable not configured in host.local.json" };
   }
-  const child = spawn(cli.pythonExecutable, [cli.scriptPath, "--serve"], {
-    cwd: cli.cwd || workspaceRoot,
-    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+
+  const scriptPath = server.scriptPath
+    || (cli?.scriptPath ? join(dirname(cli.scriptPath), "app.py") : null);
+  if (!scriptPath) {
+    return { ok: false, error: "supertonic server scriptPath not configured in host.local.json" };
+  }
+
+  const port = server.port || (st?.baseUrl ? Number(new URL(st.baseUrl).port || 3093) : 3093);
+  return {
+    ok: true,
+    pythonExecutable,
+    scriptPath,
+    args: [scriptPath],
+    cwd: server.cwd || cli?.cwd || dirname(scriptPath),
+    port,
+    baseUrl: st?.baseUrl || `http://127.0.0.1:${port}`
+  };
+}
+
+/** Polls /health until the server answers or the deadline passes. */
+async function waitForSupertonicHealth({ baseUrl, deadlineMs, pollIntervalMs = 1000 }) {
+  const until = Date.now() + deadlineMs;
+  let lastError = null;
+  while (Date.now() < until) {
+    try {
+      return { ok: true, health: await preflightSupertonicHttp({ baseUrl, timeoutMs: 3000 }) };
+    } catch (err) {
+      lastError = err;
+      await new Promise(r => setTimeout(r, pollIntervalMs));
+    }
+  }
+  return { ok: false, error: lastError?.message || "health check timed out" };
+}
+
+export async function startTtsServer({ workspaceRoot, hostConfig, readyTimeoutMs = 90_000 }) {
+  const cmd = resolveSupertonicServerCommand(hostConfig);
+  if (!cmd.ok) return cmd;
+
+  // Already up? Don't spawn a second process fighting for the same port.
+  try {
+    const health = await preflightSupertonicHttp({ baseUrl: cmd.baseUrl, timeoutMs: 2000 });
+    return { ok: true, alreadyRunning: true, baseUrl: cmd.baseUrl, health, note: "Supertonic이 이미 기동되어 있습니다." };
+  } catch {}
+
+  const child = spawn(cmd.pythonExecutable, cmd.args, {
+    cwd: cmd.cwd || workspaceRoot,
+    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", SUPERTONIC3_PORT: String(cmd.port) },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     detached: true
   });
+
+  // Keep a small ring buffer so a crash-on-startup can be reported instead of swallowed.
+  let output = "";
+  const append = d => { output = (output + d.toString("utf8")).slice(-4000); };
+  child.stdout.on("data", append);
+  child.stderr.on("data", append);
+  let exitCode = null;
+  child.on("exit", code => { exitCode = code; });
+  child.on("error", err => { output += `\n[spawn error] ${err.message}\n`; exitCode = -1; });
   child.unref();
-  return { ok: true, pid: child.pid, note: "Supertonic 기동 요청됨. /health 폴링으로 준비 확인." };
+
+  const ready = await waitForSupertonicHealth({ baseUrl: cmd.baseUrl, deadlineMs: readyTimeoutMs });
+  if (!ready.ok) {
+    return {
+      ok: false,
+      error: exitCode !== null
+        ? `Supertonic 서버가 즉시 종료되었습니다 (code ${exitCode}).`
+        : `Supertonic 서버가 ${Math.round(readyTimeoutMs / 1000)}초 안에 준비되지 않았습니다: ${ready.error}`,
+      baseUrl: cmd.baseUrl,
+      logTail: output.slice(-1200)
+    };
+  }
+
+  return { ok: true, pid: child.pid, baseUrl: cmd.baseUrl, health: ready.health, note: "Supertonic 준비 완료 (/health 확인됨)." };
 }

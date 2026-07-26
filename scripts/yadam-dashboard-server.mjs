@@ -478,7 +478,7 @@ const server = createServer(async (req, res) => {
 
     if (path === "/api/actions/sc/tts-server" && method === "POST") {
       const host = await loadHostConfig(workspaceRoot).catch(() => ({}));
-      const result = startTtsServer({ workspaceRoot, hostConfig: host });
+      const result = await startTtsServer({ workspaceRoot, hostConfig: host });
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 

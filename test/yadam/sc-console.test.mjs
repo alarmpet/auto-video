@@ -9,8 +9,13 @@ import {
   recommendBooks,
   ambientPrompts,
   scriptStatus,
+  readScriptText,
+  listGeneratedAudio,
   getVoices,
-  selectVoice
+  selectVoice,
+  generateSeoMetadata,
+  resolveSupertonicServerCommand,
+  startTtsServer
 } from "../../scripts/lib/dashboard/sc-console.mjs";
 
 test("selectEngine rejects unknown engines", () => {
@@ -113,4 +118,145 @@ test("scriptStatus reports script/audio presence for a job dir", () => {
   assert.equal(st.hasScript, false);
   assert.equal(st.hasAudio, false);
   assert.match(st.scriptPath, /sleep-classics-x-90min-part1/);
+});
+
+test("readScriptText returns error when script.txt missing, and content when present", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-script-"));
+  try {
+    const missing = readScriptText({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(missing.ok, false);
+
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "script.txt"), "안녕하세요. 테스트 대본입니다.", "utf8");
+
+    const present = readScriptText({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(present.ok, true);
+    assert.equal(present.text, "안녕하세요. 테스트 대본입니다.");
+    assert.equal(present.charCount, "안녕하세요. 테스트 대본입니다.".length);
+    assert.ok(present.estMinutes >= 0);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("listGeneratedAudio reports scenes mode before assemble, merged mode after", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-audio-"));
+  try {
+    const notYet = listGeneratedAudio({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(notYet.ok, false);
+
+    const dir = join(ws, "exports", "sleep-classics-x-120min-part1");
+    await mkdir(dir, { recursive: true });
+    const timeline = [
+      { sceneId: "scene-0001", text: "첫 문장입니다", durationMs: 2000, wavPath: join(dir, "audio", "scene-0001.wav") },
+      { sceneId: "scene-0002", text: "두번째 문장입니다", durationMs: 2500, wavPath: join(dir, "audio", "scene-0002.wav") },
+      { sceneId: "scene-0003", text: "실패한 씬", durationMs: 0, wavPath: null }
+    ];
+    await writeFile(join(dir, "audio-timeline.json"), JSON.stringify(timeline), "utf8");
+
+    const scenesMode = listGeneratedAudio({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(scenesMode.ok, true);
+    assert.equal(scenesMode.mode, "scenes");
+    assert.equal(scenesMode.scenes.length, 2); // failed scene (wavPath: null) excluded
+    assert.ok(scenesMode.scenes[0].audioUrl.includes("scene-0001.wav"));
+
+    await writeFile(join(dir, "full_narration.wav"), "RIFF", "utf8");
+    const mergedMode = listGeneratedAudio({ workspaceRoot: ws, book: "x", minutes: 120, part: 1 });
+    assert.equal(mergedMode.ok, true);
+    assert.equal(mergedMode.mode, "merged");
+    assert.ok(mergedMode.audioUrl.includes("full_narration.wav"));
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+// `generateSeoMetadata` had no coverage and referenced three identifiers it never imported
+// (mkdirSync, buildPdLicenseNotice, filterForbiddenEfficacyClaims), so POST /api/actions/sc/seo
+// threw a ReferenceError on every call while the whole suite stayed green.
+test("generateSeoMetadata builds the full SEO pack and caches it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sc-seo-"));
+  try {
+    const first = generateSeoMetadata({ workspaceRoot: root, book: "gutenberg-1342", minutes: 120, part: 1 });
+    assert.equal(first.ok, true);
+    assert.equal(first.cached, false);
+
+    const meta = first.metadata;
+    assert.equal(meta.titles.length, 3);
+    assert.deepEqual(meta.titles.map(t => t.type), ["sleep", "modern", "asmr"]);
+    for (const t of meta.titles) assert.ok(t.title.length > 0);
+    assert.ok(meta.pdNotice.length > 0, "PD license notice must be assembled");
+    assert.ok(meta.fullDescription.includes(meta.pdNotice));
+    assert.ok(meta.thumbnailCopies.length >= 2);
+    assert.ok(meta.tags.length > 0);
+    assert.ok(Array.isArray(meta.hashtags) && meta.hashtags.length > 0);
+
+    const second = generateSeoMetadata({ workspaceRoot: root, book: "gutenberg-1342", minutes: 120, part: 1 });
+    assert.equal(second.cached, true, "second call must be served from exports/.seo-cache");
+    assert.deepEqual(second.metadata, meta);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("generateSeoMetadata strips forbidden efficacy claims from generated copy", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sc-seo-filter-"));
+  try {
+    // An unknown book falls back to using the raw bookId as the display title, so a title
+    // carrying a banned efficacy claim must still be scrubbed everywhere it is interpolated.
+    const { metadata } = generateSeoMetadata({ workspaceRoot: root, book: "불면증 치료 이야기", minutes: 90, part: 2 });
+    const allCopy = [...metadata.titles.map(t => t.title), metadata.summary3Lines, metadata.fullDescription, metadata.tags].join(" ");
+    assert.ok(!allCopy.includes("불면증 치료"), "banned efficacy claim must not survive");
+    assert.ok(allCopy.includes("편안한 수면 낭독"), "banned claim is replaced with the compliant phrase");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// The console's "Supertonic 기동" button used to spawn `supertonic3_cli.py --serve`, an
+// argument that does not exist on the CLI (which also requires --input/--output). The child
+// died immediately while the handler unconditionally reported `{ ok: true, pid }`.
+// The real HTTP server is app.py, already registered as supertonic.baseUrl.
+test("resolveSupertonicServerCommand targets the HTTP server, not the one-shot CLI", () => {
+  const cmd = resolveSupertonicServerCommand({
+    supertonic: {
+      baseUrl: "http://127.0.0.1:3093",
+      cli: {
+        pythonExecutable: "C:/st/.venv-win/Scripts/python.exe",
+        scriptPath: "C:/st/src/supertonic3_cli.py",
+        cwd: "C:/st/src"
+      }
+    }
+  });
+
+  assert.equal(cmd.ok, true);
+  assert.equal(cmd.baseUrl, "http://127.0.0.1:3093");
+  assert.equal(cmd.pythonExecutable, "C:/st/.venv-win/Scripts/python.exe");
+  assert.match(cmd.scriptPath, /app\.py$/);
+  assert.ok(!cmd.args.includes("--serve"), "the CLI has no --serve flag");
+});
+
+test("resolveSupertonicServerCommand honours an explicit server.scriptPath override", () => {
+  const cmd = resolveSupertonicServerCommand({
+    supertonic: {
+      cli: { pythonExecutable: "py.exe", scriptPath: "C:/st/src/supertonic3_cli.py" },
+      server: { scriptPath: "C:/st/src/other_server.py", port: 3999 }
+    }
+  });
+  assert.equal(cmd.ok, true);
+  assert.equal(cmd.scriptPath, "C:/st/src/other_server.py");
+  assert.equal(cmd.baseUrl, "http://127.0.0.1:3999");
+});
+
+test("resolveSupertonicServerCommand fails when supertonic is not configured", () => {
+  const cmd = resolveSupertonicServerCommand({});
+  assert.equal(cmd.ok, false);
+  assert.match(cmd.error, /supertonic/i);
+});
+
+test("startTtsServer reports failure instead of a fake pid when unconfigured", async () => {
+  const r = await startTtsServer({ workspaceRoot: process.cwd(), hostConfig: {} });
+  assert.equal(r.ok, false);
+  assert.ok(r.error);
+  assert.equal(r.pid, undefined);
 });
