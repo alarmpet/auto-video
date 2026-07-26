@@ -10,11 +10,12 @@ export function assignVoicesToCharacters({
 }) {
   if (!Array.isArray(characters) || characters.length === 0) return {};
 
-  // Native voices priority
+  // Only the ten presets Supertonic can actually synthesize. The overflow pools used to
+  // reach for M6/M7/F6/F7, which the engine rejects — so every character past the fourth
+  // ended up collapsed onto M4/F4 anyway. Cycling the real pool at least keeps them apart
+  // from their immediate neighbours.
   const maleVoicesPool = ["M1", "M2", "M3", "M4", "M5"].filter(v => v !== narratorVoiceId);
   const femaleVoicesPool = ["F1", "F2", "F3", "F4", "F5"].filter(v => v !== narratorVoiceId);
-  const fallbackMale = ["M6", "M7"];
-  const fallbackFemale = ["F6", "F7"];
 
   let mIndex = 0;
   let fIndex = 0;
@@ -25,24 +26,11 @@ export function assignVoicesToCharacters({
     if (!char.characterId || char.characterId === "unknown") continue;
 
     const gender = (char.gender || "male").toLowerCase();
+    const pool = gender === "female" ? femaleVoicesPool : maleVoicesPool;
+    if (pool.length === 0) continue;
 
-    if (gender === "female") {
-      if (fIndex < femaleVoicesPool.length) {
-        characterVoiceMap[char.characterId] = femaleVoicesPool[fIndex++];
-      } else if (fIndex - femaleVoicesPool.length < fallbackFemale.length) {
-        characterVoiceMap[char.characterId] = fallbackFemale[fIndex++ - femaleVoicesPool.length];
-      } else {
-        characterVoiceMap[char.characterId] = femaleVoicesPool[0] || "F4";
-      }
-    } else {
-      if (mIndex < maleVoicesPool.length) {
-        characterVoiceMap[char.characterId] = maleVoicesPool[mIndex++];
-      } else if (mIndex - maleVoicesPool.length < fallbackMale.length) {
-        characterVoiceMap[char.characterId] = fallbackMale[mIndex++ - maleVoicesPool.length];
-      } else {
-        characterVoiceMap[char.characterId] = maleVoicesPool[0] || "M4";
-      }
-    }
+    const index = gender === "female" ? fIndex++ : mIndex++;
+    characterVoiceMap[char.characterId] = pool[index % pool.length];
   }
 
   return characterVoiceMap;

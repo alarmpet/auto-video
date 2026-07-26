@@ -30,3 +30,27 @@ test("recommendVoiceMode recommends single mode for low dialogue content", () =>
 
   assert.equal(result.recommend, "single");
 });
+
+// The overflow pools used to hand out M6/M7/F6/F7 — ids the Supertonic engine rejects, so
+// every character past the fourth was collapsed to M4/F4 at synthesis time anyway.
+test("assignVoicesToCharacters only hands out voices the engine can synthesize", () => {
+  const characters = Array.from({ length: 9 }, (_, i) => ({ characterId: `m${i}`, gender: "male" }));
+  const map = assignVoicesToCharacters({ characters, narratorVoiceId: "M1" });
+
+  const assigned = Object.values(map);
+  assert.equal(assigned.length, 9);
+  for (const v of assigned) {
+    assert.ok(["M2", "M3", "M4", "M5"].includes(v), `${v} is not an engine voice (narrator M1 excluded)`);
+  }
+});
+
+test("assignVoicesToCharacters cycles the pool instead of collapsing every overflow character", () => {
+  const characters = Array.from({ length: 6 }, (_, i) => ({ characterId: `m${i}`, gender: "male" }));
+  const map = assignVoicesToCharacters({ characters, narratorVoiceId: "M1" });
+
+  assert.deepEqual(
+    ["m0", "m1", "m2", "m3", "m4", "m5"].map(id => map[id]),
+    ["M2", "M3", "M4", "M5", "M2", "M3"],
+    "the 5th and 6th characters reuse the front of the pool rather than all becoming M4"
+  );
+});

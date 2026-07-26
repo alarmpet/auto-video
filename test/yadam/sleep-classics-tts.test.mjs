@@ -180,3 +180,103 @@ test("listStaleSceneFiles keeps non-scene bookkeeping files", () => {
   });
   assert.deepEqual(stale, ["scene-0009.wav"]);
 });
+
+// ---- speaker attribution (M3) ----
+// Attribution used to be a substring search over the whole list, first match wins. Short
+// lines that several characters share ("네.", "그래.") were therefore always spoken by
+// whichever character happened to appear first in the list.
+
+test("splitScriptIntoTtsScenes assigns repeated short lines to the right speaker in order", () => {
+  const scriptJson = [{
+    segmentId: "ch01",
+    chunkId: "ch01",
+    text: '“네.” 그가 답했다. “정말 그렇군요.” 그녀가 말했다. “네.” 그녀가 다시 말했다.'
+  }];
+  const speakerData = {
+    characters: [
+      { characterId: "c1", nameKo: "석주", gender: "male" },
+      { characterId: "c2", nameKo: "판술", gender: "female" }
+    ],
+    characterVoiceMap: { c1: "M2", c2: "F1" },
+    attributions: [
+      { id: "d0001", characterId: "c1", quote: "네.", fullQuoteText: "“네.”" },
+      { id: "d0002", characterId: "c2", quote: "정말 그렇군요.", fullQuoteText: "“정말 그렇군요.”" },
+      { id: "d0003", characterId: "c2", quote: "네.", fullQuoteText: "“네.”" }
+    ]
+  };
+
+  const scenes = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, speakerData);
+  const quoted = scenes.filter(s => s.speaker !== "narrator");
+
+  assert.equal(quoted.length, 3);
+  assert.deepEqual(quoted.map(s => s.speaker), ["c1", "c2", "c2"]);
+  assert.deepEqual(quoted.map(s => s.voiceId), ["M2", "F1", "F1"]);
+});
+
+test("splitScriptIntoTtsScenes is unaffected by the order attributions come back in", () => {
+  const scriptJson = [{ segmentId: "ch01", chunkId: "ch01", text: '“네.” 그가 답했다. “네.” 그녀가 답했다.' }];
+  const shuffled = {
+    characters: [
+      { characterId: "c1", nameKo: "석주", gender: "male" },
+      { characterId: "c2", nameKo: "판술", gender: "female" }
+    ],
+    characterVoiceMap: { c1: "M2", c2: "F1" },
+    // The attribution model returns a JSON array; nothing guarantees document order.
+    attributions: [
+      { id: "d0002", characterId: "c2", quote: "네.", fullQuoteText: "“네.”" },
+      { id: "d0001", characterId: "c1", quote: "네.", fullQuoteText: "“네.”" }
+    ]
+  };
+
+  const quoted = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, shuffled).filter(s => s.speaker !== "narrator");
+  assert.deepEqual(quoted.map(s => s.speaker), ["c1", "c2"]);
+});
+
+test("splitScriptIntoTtsScenes falls back to the narrator for unattributed quotes", () => {
+  const scriptJson = [{ segmentId: "ch01", chunkId: "ch01", text: '“모르는 대사입니다.” 그가 말했다.' }];
+  const speakerData = {
+    characters: [{ characterId: "c1", nameKo: "석주", gender: "male" }],
+    characterVoiceMap: { c1: "M2" },
+    attributions: [{ id: "d0001", characterId: "c1", quote: "다른 대사", fullQuoteText: "“다른 대사”" }]
+  };
+
+  const scenes = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, speakerData);
+  assert.ok(scenes.every(s => s.speaker === "narrator"), "an unmatched quote must not steal a voice");
+});
+
+test("splitScriptIntoTtsScenes never spends one attribution on two quotes", () => {
+  const scriptJson = [{ segmentId: "ch01", chunkId: "ch01", text: '“같은 말.” 하고 그가 말했다. “같은 말.” 하고 또 말했다.' }];
+  const speakerData = {
+    characters: [{ characterId: "c1", nameKo: "석주", gender: "male" }],
+    characterVoiceMap: { c1: "M2" },
+    attributions: [{ id: "d0001", characterId: "c1", quote: "같은 말.", fullQuoteText: "“같은 말.”" }]
+  };
+
+  const quoted = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, speakerData).filter(s => s.speaker !== "narrator");
+  assert.equal(quoted.length, 1, "only the quote that actually has an attribution gets a voice");
+});
+
+test("splitScriptIntoTtsScenes voices quotes that span more than one sentence", () => {
+  // Sentence-splitting before quote-splitting tore multi-sentence dialogue in half, so
+  // neither half looked like a quote and both fell back to the narrator. On the
+  // gutenberg-103 export 86 of 300 extracted quotes were multi-sentence.
+  const scriptJson = [{
+    segmentId: "ch01",
+    chunkId: "ch01",
+    text: '그가 문을 열었다. “안녕하세요. 오늘은 늦었군요. 들어오시죠.” 그녀는 고개를 끄덕였다.'
+  }];
+  const speakerData = {
+    characters: [{ characterId: "c1", nameKo: "석주", gender: "male" }],
+    characterVoiceMap: { c1: "M2" },
+    attributions: [{ id: "d0001", characterId: "c1", quote: "안녕하세요. 오늘은 늦었군요. 들어오시죠.", fullQuoteText: "“안녕하세요. 오늘은 늦었군요. 들어오시죠.”" }]
+  };
+
+  const scenes = splitScriptIntoTtsScenes(scriptJson, MAX_TTS_CHAR_LIMIT, speakerData);
+  const voiced = scenes.filter(s => s.speaker === "c1");
+
+  assert.ok(voiced.length >= 1, "the multi-sentence quote must get its character voice");
+  assert.ok(voiced.every(s => s.voiceId === "M2"));
+  assert.ok(voiced.map(s => s.text).join(" ").includes("들어오시죠"), "the whole quote stays with the character");
+  assert.ok(scenes.some(s => s.speaker === "narrator" && s.text.includes("그가 문을 열었다")));
+  assert.ok(scenes.some(s => s.speaker === "narrator" && s.text.includes("고개를 끄덕였다")));
+});

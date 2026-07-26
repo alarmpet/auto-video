@@ -63,32 +63,60 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
     return c?.nameKo || charId;
   };
 
+  /**
+   * Attributions are consumed in document order, matched on the exact quote text.
+   *
+   * Searching the whole list for a substring match assigned every shared short line
+   * ("네.", "그래.") to whichever character appeared first. The extractor numbers its
+   * fragments in document order (d0001, d0002, …), so restoring that order — the model
+   * returns them as an unordered JSON array — and walking a cursor gives each quote its
+   * own attribution. A quote with no exact match ahead of the cursor stays with the
+   * narrator rather than borrowing someone else's voice.
+   */
+  const orderedAttributions = attributions
+    .filter(a => a && a.fullQuoteText)
+    .map(a => ({ ...a, order: Number(String(a.id || "").replace(/\D/g, "")) || 0 }))
+    .sort((a, b) => a.order - b.order);
+  let attributionCursor = 0;
+
+  const takeAttributionFor = (quoteText) => {
+    for (let i = attributionCursor; i < orderedAttributions.length; i++) {
+      if (orderedAttributions[i].fullQuoteText === quoteText) {
+        attributionCursor = i + 1;
+        return orderedAttributions[i];
+      }
+    }
+    return null;
+  };
+
   for (const item of scriptJson) {
     const text = item.text || "";
-    // 1) Split sentence & quote boundaries
-    const rawSentences = text
-      .split(/(?<=[.!?…。！？])\s+/)
-      .map(s => s.trim())
-      .filter(Boolean);
+    if (!text.trim()) continue;
 
-    if (rawSentences.length === 0) continue;
+    // 1) Quotes first, sentences second. A quote is one utterance no matter how many
+    //    sentences it contains, so splitting on sentence punctuation first used to tear
+    //    multi-sentence dialogue apart and drop both halves back onto the narrator.
+    const quoteRegex = /([“"「『][^“”"」』]+[”"」』])/g;
+    const segments = text.split(quoteRegex).filter(Boolean);
 
-    // First break into atomic parts (quotes vs narration)
     const atomicParts = [];
-    for (const sent of rawSentences) {
-      const quoteRegex = /([“"「『][^“”"」』]+[”"」』])/g;
-      const parts = sent.split(quoteRegex).filter(Boolean);
+    for (const segment of segments) {
+      const trimmedSegment = segment.trim();
+      if (!trimmedSegment) continue;
 
-      for (const part of parts) {
-        const trimmedPart = part.trim();
-        if (!trimmedPart || !trimmedPart.replace(/[“"「『”"」』\s]/g, "")) continue;
+      const isQuote = /^[“"「『][\s\S]+[”"」』]$/.test(trimmedSegment);
+      // Narration is still broken at sentence boundaries so packing has something to work
+      // with; a quote stays whole and is only split if it exceeds the char limit.
+      const units = isQuote
+        ? [trimmedSegment]
+        : trimmedSegment.split(/(?<=[.!?…。！？])\s+/).map(s => s.trim()).filter(Boolean);
 
-        const isQuote = /^[“"「『].+[”"」』]$/.test(trimmedPart);
+      for (const unit of units) {
+        if (!unit.replace(/[“"「『”"」』\s]/g, "")) continue;
+
         let speaker = "narrator";
-
-        if (isQuote && attributions.length > 0) {
-          const cleanQuote = trimmedPart.slice(1, -1).trim();
-          const attr = attributions.find(a => (a.quote && cleanQuote.includes(a.quote)) || (a.fullQuoteText === trimmedPart));
+        if (isQuote && orderedAttributions.length > 0) {
+          const attr = takeAttributionFor(trimmedSegment);
           if (attr && attr.characterId && attr.characterId !== "unknown") {
             speaker = attr.characterId;
           }
@@ -96,8 +124,8 @@ export function splitScriptIntoTtsScenes(scriptJson, maxChars = MAX_TTS_CHAR_LIM
 
         const voiceId = (speaker !== "narrator" && characterVoiceMap[speaker]) ? characterVoiceMap[speaker] : null;
 
-        // Split oversized single clauses if any exceeds maxChars
-        const subChunks = splitLongText(trimmedPart, maxChars);
+        // Split oversized units if any exceeds maxChars
+        const subChunks = splitLongText(unit, maxChars);
         subChunks.forEach((chunk, subIdx) => {
           const cleanChunk = chunk.trim();
           if (!cleanChunk || !cleanChunk.replace(/[“"「『”"」』\s]/g, "")) return;

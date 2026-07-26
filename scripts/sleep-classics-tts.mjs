@@ -19,6 +19,7 @@ import {
   listStaleSceneFiles
 } from "./lib/yadam/sleep-tts-utils.mjs";
 import { preflightSupertonicHttp } from "./lib/providers/supertonic-http.mjs";
+import { isEngineSupportedVoice, fallbackVoiceFor } from "./lib/yadam/voice-samples.mjs";
 
 /** Sleep preset: matches the voice-audition samples (speed 0.9, 8 diffusion steps). */
 const TTS_SPEED = 0.9;
@@ -137,10 +138,17 @@ export async function runSleepClassicsTts({ workspaceRoot = process.cwd(), book,
   let rawDurationSec = 0;
   let trimmedDurationSec = 0;
 
+  // The engine only knows M1-M5 / F1-F5. Anything else is substituted — never silently:
+  // an audiobook narrated by a different voice than the operator picked is worth a warning.
+  const warnedVoices = new Set();
   const resolveBaseVoice = (vid) => {
-    if (["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"].includes(vid)) return vid;
-    if (String(vid).startsWith("F")) return "F4";
-    return "M4";
+    if (isEngineSupportedVoice(vid)) return vid;
+    const fallback = fallbackVoiceFor(vid);
+    if (!warnedVoices.has(vid)) {
+      warnedVoices.add(vid);
+      console.warn(`[sc-tts] ⚠ ${vid}은(는) Supertonic 엔진 미지원 음색 — ${fallback}으로 대체 합성합니다.`);
+    }
+    return fallback;
   };
 
   // Prefer the long-running HTTP server: the CLI reloads the ONNX model on every scene,

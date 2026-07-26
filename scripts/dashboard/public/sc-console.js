@@ -268,6 +268,11 @@ $("scBtnAssemble").addEventListener("click", async () => {
 
 // ---- 성우 오디션 및 선택 (컴팩트 칩 그리드) ----
 async function selectVoiceChip(v) {
+  if (v.engineSupported === false) {
+    log(`${v.voiceId}은(는) 엔진 미지원 음색입니다 — 선택해도 실제 낭독은 ${v.fallbackVoiceId}로 합성되므로 선택할 수 없습니다.`);
+    showToast({ id: "sc-voice-unsupported", title: `${v.voiceId}: 엔진 미지원 (실제로는 ${v.fallbackVoiceId})`, status: "failed" });
+    return;
+  }
   const scope = document.querySelector('input[name="scScope"]:checked')?.value || "global";
   const r = await api("/api/actions/sc/select-voice", {
     method: "POST",
@@ -283,14 +288,15 @@ async function selectVoiceChip(v) {
 }
 
 function renderVoiceChip(v, isSel) {
+  const unsupported = v.engineSupported === false;
   const chip = document.createElement("div");
-  chip.className = `voice-chip${isSel ? " selected" : ""}`;
-  chip.title = v.description;
-  const avatarColor = v.isCustom ? "#e3b341" : (v.gender === "male" ? "#58a6ff" : "#f778ba");
+  chip.className = `voice-chip${isSel ? " selected" : ""}${unsupported ? " unsupported" : ""}`;
+  chip.title = unsupported ? `${v.description}\n\n⚠ ${v.unsupportedReason}` : v.description;
+  const avatarColor = unsupported ? "#484f58" : (v.isCustom ? "#e3b341" : (v.gender === "male" ? "#58a6ff" : "#f778ba"));
   chip.innerHTML = `
     <div class="avatar" style="background:${avatarColor};">${v.voiceId.replace("CUSTOM_USER_", "U")}</div>
     <span class="label">${v.voiceId}</span>
-    ${isSel ? '<span class="check">✅</span>' : ""}
+    ${unsupported ? '<span class="check" title="엔진 미지원">🚫</span>' : (isSel ? '<span class="check">✅</span>' : "")}
   `;
   chip.addEventListener("click", () => selectVoiceChip(v));
   return chip;

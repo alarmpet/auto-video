@@ -13,6 +13,29 @@ export const VOICE_WHITELIST = Object.freeze([
   "F1", "F2", "F3", "F4", "F5", "F6", "F7"
 ]);
 
+/**
+ * The presets the Supertonic engine can actually synthesize.
+ *
+ * Confirmed against the running server: GET /api/voices returns exactly these ten, and
+ * POST /api/tts with anything else fails with "Unsupported voice". M6/M7/F6/F7 and any
+ * recorded "my voice" have audition samples on disk but no way to reproduce them —
+ * `voice_style_path` wants a style file with `style_ttl`/`style_dp` fields, which does
+ * not exist for them. Synthesis silently substituted M4/F4, so a chosen voice and the
+ * delivered audiobook could differ completely. They stay listed (and auditionable) but
+ * are marked unsupported instead of pretending.
+ */
+export const ENGINE_VOICES = Object.freeze(["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]);
+
+export function isEngineSupportedVoice(voiceId) {
+  return ENGINE_VOICES.includes(voiceId);
+}
+
+/** The preset actually heard when an unsupported voice is requested. */
+export function fallbackVoiceFor(voiceId) {
+  if (isEngineSupportedVoice(voiceId)) return null;
+  return String(voiceId).startsWith("F") ? "F4" : "M4";
+}
+
 export const VOICE_DEFINITIONS = Object.freeze({
   M1: {
     voiceId: "M1",
@@ -197,11 +220,23 @@ export function getVoiceCatalog({ workspaceRoot }) {
     } catch {}
   }
 
+  const describeSupport = (voiceId) => {
+    const fallbackVoiceId = fallbackVoiceFor(voiceId);
+    return {
+      engineSupported: fallbackVoiceId === null,
+      fallbackVoiceId,
+      unsupportedReason: fallbackVoiceId === null
+        ? null
+        : `Supertonic 엔진이 지원하지 않는 음색입니다. 선택해도 실제 낭독은 ${fallbackVoiceId} 목소리로 합성됩니다.`
+    };
+  };
+
   const builtinVoices = VOICE_WHITELIST.map(id => {
     const meta = VOICE_DEFINITIONS[id];
     const samplePath = resolveSamplePath({ workspaceRoot, voiceId: id });
     return {
       ...meta,
+      ...describeSupport(id),
       samplePath,
       hasSample: existsSync(samplePath),
       isSelected: id === selectedVoice
@@ -212,6 +247,7 @@ export function getVoiceCatalog({ workspaceRoot }) {
     const samplePath = resolveSamplePath({ workspaceRoot, voiceId: meta.voiceId });
     return {
       ...meta,
+      ...describeSupport(meta.voiceId),
       samplePath,
       hasSample: existsSync(samplePath),
       isSelected: meta.voiceId === selectedVoice
@@ -231,6 +267,16 @@ export function selectVoiceNarrator({ workspaceRoot, voiceId, scope = "global" }
 
   if (!VOICE_WHITELIST.includes(voiceId) && !isCustom) {
     return { ok: false, error: `Invalid voiceId: ${voiceId}` };
+  }
+
+  // Refuse rather than persist a voice that synthesis would silently swap out.
+  const fallbackVoiceId = fallbackVoiceFor(voiceId);
+  if (fallbackVoiceId) {
+    return {
+      ok: false,
+      error: `${voiceId}은(는) Supertonic 엔진이 지원하지 않는 음색입니다. 선택해도 실제 낭독은 ${fallbackVoiceId} 목소리로 합성되므로 선택할 수 없습니다.`,
+      fallbackVoiceId
+    };
   }
 
   if (scope === "global") {
