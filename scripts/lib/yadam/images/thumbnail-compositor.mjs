@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import sharp from "sharp";
 import { writeBinaryAtomic, writeCanonicalJson } from "../../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../../pipeline/artifact-store.mjs";
 import { validateSchema } from "../../pipeline/schema-registry.mjs";
 import { verifyLockedFile } from "./model-lock.mjs";
+import { hashCanonical } from "../../pipeline/canonical-json.mjs";
 
+const rel = (jobDir, path) => relative(jobDir, path).replaceAll("\\", "/");
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const nfc = value => value.normalize("NFC");
 

@@ -110,13 +110,13 @@ export async function requestDurationRepair({ jobDir, measuredDurationSeconds, a
   report.authorizationHash = hashCanonical(report);
 
   const reportPath = join(jobDir, "script/duration-repair-report.json");
-  await writeCanonicalJson(reportPath, report);
+  const writeRes = await writeCanonicalJson(reportPath, report);
 
   await registerArtifact(jobDir, {
     artifactId: "yadam-duration-repair-report",
     logicalRole: "yadam.duration.repair_report",
     path: "script/duration-repair-report.json",
-    sha256: hashCanonical(report),
+    sha256: writeRes.sha256,
     schemaVersion: "1.0.0",
     producerStage: "duration-repair",
     gateStatus: "pass",

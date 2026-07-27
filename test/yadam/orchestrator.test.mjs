@@ -129,6 +129,38 @@ test("Orchestrator sequential gates and service calls E2E with fakes", async () 
         writeFileSync(jobDir + "/pipeline-state.json", JSON.stringify(state, null, 2));
       },
 
+      buildEpisodeOutline: async ({ jobDir }) => {
+        calls.push("buildEpisodeOutline");
+        const eo = { schemaVersion: "1.0.0", skipped: true, episodes: [] };
+        const eoWrite = await writeCanonicalJson(join(jobDir, "planning/episode-outline.json"), eo);
+        const manifest = JSON.parse(readFileSync(jobDir + "/artifact-manifest.json", "utf8"));
+        manifest.artifacts.push({
+          artifactId: "yadam-episode-outline",
+          logicalRole: "yadam.episode.outline",
+          path: "planning/episode-outline.json",
+          sha256: eoWrite.sha256,
+          schemaVersion: "1.0.0",
+          producerStage: "episode-outline",
+          gateStatus: "pass",
+          dependencyHashes: {},
+          dependencyKinds: {},
+          dependencyOwners: {}
+        });
+        writeFileSync(jobDir + "/artifact-manifest.json", JSON.stringify(manifest, null, 2));
+        const state = JSON.parse(readFileSync(jobDir + "/pipeline-state.json", "utf8"));
+        state.history.push({
+          from: "running",
+          to: "running",
+          stage: "EPISODE_OUTLINE_READY",
+          inputHash: "0".repeat(64),
+          outputHash: eoWrite.sha256,
+          artifactPaths: ["planning/episode-outline.json"],
+          at: new Date().toISOString()
+        });
+        writeFileSync(jobDir + "/pipeline-state.json", JSON.stringify(state, null, 2));
+        return { status: "skipped" };
+      },
+
       draftNextSegment: async ({ jobDir }) => {
         calls.push("draftNextSegment");
         draftCount++;

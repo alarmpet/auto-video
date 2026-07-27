@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceEditionId": "wikisource.ko:운수_좋은_날",
+  "sourceUrl": "https://ko.wikisource.org/wiki/%EC%9A%B4%EC%88%98_%EC%A2%8B%EC%9D%80_%EB%82%A0",
+  "language": "ko",
+  "licenseClass": "public_domain",
+  "allowedUse": "full_text_adaptation",
+  "authorName": "현진건",
+  "authorDeathYear": 1943,
+  "firstPublicationYear": 1924,
+  "translationOf": null,
+  "modernEditionRisk": "low",
+  "licenseNotes": "Wikisource Public Domain text imported with verified author death year.",
+  "importedAt": "2026-07-23T17:23:35.163Z",
+  "sha256": "90c8f24e51da12f528a4b82459407f270ce001d80edd4ec3a27e9fb8104666f3"
+}

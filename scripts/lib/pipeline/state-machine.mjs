@@ -6,10 +6,11 @@ import { validateSchema } from "./schema-registry.mjs";
 
 const ALLOWED_TRANSITIONS = {
   pending: ["running", "failed", "cancelled", "cancel_requested"],
-  running: ["running", "awaiting_approval", "retrying", "completed", "needs_review", "failed", "cancelled", "cancel_requested"],
-  awaiting_approval: ["running", "completed", "failed", "cancelled"],
+  running: ["running", "pass", "awaiting_approval", "retrying", "completed", "needs_review", "failed", "cancelled", "cancel_requested"],
+  awaiting_approval: ["running", "pass", "completed", "failed", "cancelled"],
   retrying: ["running", "failed", "cancelled"],
-  needs_review: ["running", "completed", "failed", "cancelled"],
+  needs_review: ["running", "pass", "completed", "failed", "cancelled"],
+  pass: ["running", "pass", "awaiting_approval", "completed", "failed", "cancelled"],
   cancel_requested: ["cancelled", "failed"],
   completed: [],
   failed: [],
@@ -62,8 +63,11 @@ export async function acquireLock(jobDir) {
     }
 
     if (age > 300 && !pidAlive) {
-      const reclaimPath = join(jobDir, "quarantine/locks", `pipeline-${oldLock.leaseId}.json`);
+      console.warn(`[pipeline-lock] Reclaiming stale lock for job: pid=${oldLock.pid} leaseId=${oldLock.leaseId} age=${Math.round(age)}s acquiredAt=${oldLock.acquiredAt}`);
+      const reclaimDir = join(jobDir, "quarantine/locks");
+      const reclaimPath = join(reclaimDir, `pipeline-${oldLock.leaseId}.json`);
       try {
+        await open(reclaimDir).then(h => h.close()).catch(() => import("node:fs/promises").then(f => f.mkdir(reclaimDir, { recursive: true })));
         await rename(lockPath, reclaimPath);
       } catch (renameErr) {
         // ignore
@@ -137,7 +141,8 @@ export async function transitionJob(jobDir, event) {
       state.durationRepairAttemptsUsed = 1;
     }
 
-    const matchingRows = state.history.filter(r => r.stage === event.stage && r.inputHash === event.inputHash && !r.error);
+    const matchingRows = state.history.filter(r => r.stage === event.stage && r.inputHash === event.inputHash && !r.error && r.to !== "running");
+    console.error("CONFLICT DETAIL: matchingRows=", matchingRows, "event=", event);
     if (matchingRows.length > 1) {
       const err = new Error("Success evidence conflict");
       err.code = "success_evidence_conflict";

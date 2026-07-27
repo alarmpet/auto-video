@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceEditionId": "wikisource.en:The_Gift_of_the_Magi",
+  "sourceUrl": "https://en.wikisource.org/wiki/The_Gift_of_the_Magi",
+  "language": "en",
+  "licenseClass": "public_domain",
+  "allowedUse": "full_text_adaptation",
+  "authorName": "O. Henry",
+  "authorDeathYear": 1910,
+  "firstPublicationYear": 1905,
+  "translationOf": null,
+  "modernEditionRisk": "low",
+  "licenseNotes": "Wikisource Public Domain text imported with verified author death year.",
+  "importedAt": "2026-07-23T17:23:35.913Z",
+  "sha256": "e95c26de99e32c31dd708c48648291491bc00c2a2d215cf0980421efa98e3758"
+}

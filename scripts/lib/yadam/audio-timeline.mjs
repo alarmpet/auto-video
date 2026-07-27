@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { writeCanonicalJson } from "../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../pipeline/artifact-store.mjs";
 import { validateSchema } from "../pipeline/schema-registry.mjs";
+import { resolveVisualCadence, bandForTiming } from "./images/visual-cadence.mjs";
+import { planNarrativeVisualSlots } from "./images/visual-density-planner.mjs";
 
 export function buildAudioTimeline(rows) {
   const sorted = [...rows].sort((a, b) => a.order - b.order);
@@ -34,14 +36,23 @@ export function buildAudioTimeline(rows) {
   };
 }
 
-// Partition a duration into slots based on min/target/max config
-function partitionRange(start, end, timingBand) {
+/**
+ * Partition a duration into slots based on cadence band min/target/max.
+ * @param {number} start
+ * @param {number} end
+ * @param {"intro"|"body"} timingBand
+ * @param {ReturnType<typeof resolveVisualCadence>} cadence
+ */
+export function partitionRange(start, end, timingBand, cadence) {
   const total = end - start;
   if (total <= 0) return [];
 
-  const config = timingBand === "intro"
-    ? { min: 5, target: 6, max: 7 }
-    : { min: 20, target: 30, max: 40 };
+  const band = bandForTiming(cadence, timingBand);
+  const config = {
+    min: band.minSlotSeconds,
+    target: band.targetSlotSeconds,
+    max: band.maxSlotSeconds
+  };
 
   let count = Math.max(1, Math.round(total / config.target));
   while (total / count < config.min && count > 1) {
@@ -69,29 +80,33 @@ function partitionRange(start, end, timingBand) {
   return slots;
 }
 
-export function buildVisualSlots(scenes, segmentId, segmentStart, segmentEnd) {
-  // If segment spans across 60, split it
-  const introEnd = 60;
+/**
+ * @param {object[]} scenes
+ * @param {string} segmentId
+ * @param {number} segmentStart
+ * @param {number} segmentEnd
+ * @param {ReturnType<typeof resolveVisualCadence>} [cadence]
+ */
+export function buildVisualSlots(scenes, segmentId, segmentStart, segmentEnd, cadence) {
+  const policy = cadence || resolveVisualCadence({});
+  const introEnd = policy.intro.endSeconds;
   let rawSlots = [];
 
   if (segmentStart < introEnd) {
     const splitPoint = Math.min(segmentEnd, introEnd);
-    rawSlots.push(...partitionRange(segmentStart, splitPoint, "intro"));
+    rawSlots.push(...partitionRange(segmentStart, splitPoint, "intro", policy));
     if (segmentEnd > introEnd) {
-      rawSlots.push(...partitionRange(splitPoint, segmentEnd, "body"));
+      rawSlots.push(...partitionRange(splitPoint, segmentEnd, "body", policy));
     }
   } else {
-    rawSlots.push(...partitionRange(segmentStart, segmentEnd, "body"));
+    rawSlots.push(...partitionRange(segmentStart, segmentEnd, "body", policy));
   }
 
-  // Handle CTA merge
-  // Find any CTA scene in this segment
+  // CTA merge — legacy extendedHold exception
   const ctaScene = scenes.find(s => s.segmentId === segmentId && s.narrativeRole === "cta");
   if (ctaScene) {
     const ctaStart = ctaScene.startSeconds;
     const ctaEnd = ctaScene.endSeconds;
-
-    // Filter out slots that overlap with the CTA scene, but keep the prior slot and extend it
     const filteredSlots = [];
     let priorSlot = null;
 
@@ -100,7 +115,6 @@ export function buildVisualSlots(scenes, segmentId, segmentStart, segmentEnd) {
         filteredSlots.push(slot);
         priorSlot = slot;
       } else if (slot.startSeconds >= ctaStart && slot.endSeconds <= ctaEnd) {
-        // Overlaps with CTA: merge into prior slot if exists
         if (priorSlot) {
           priorSlot.endSeconds = Math.max(priorSlot.endSeconds, slot.endSeconds);
           priorSlot.durationSeconds = priorSlot.endSeconds - priorSlot.startSeconds;
@@ -114,12 +128,12 @@ export function buildVisualSlots(scenes, segmentId, segmentStart, segmentEnd) {
     rawSlots = filteredSlots;
   }
 
-  // Handle Short Tail merge
-  // If the last slot is body and less than 20 seconds, merge with prior slot in segment
+  // Short tail merge — threshold from cadence
+  const shortTailBelow = policy.shortTailMergeBelow ?? policy.body.minSlotSeconds;
   if (rawSlots.length > 1) {
     const lastIdx = rawSlots.length - 1;
     const lastSlot = rawSlots[lastIdx];
-    if (lastSlot.timingBand === "body" && lastSlot.durationSeconds < 20) {
+    if (lastSlot.timingBand === "body" && lastSlot.durationSeconds < shortTailBelow) {
       const priorSlot = rawSlots[lastIdx - 1];
       priorSlot.endSeconds = lastSlot.endSeconds;
       priorSlot.durationSeconds = priorSlot.endSeconds - priorSlot.startSeconds;
@@ -132,7 +146,20 @@ export function buildVisualSlots(scenes, segmentId, segmentStart, segmentEnd) {
   return rawSlots;
 }
 
-export function compileVisualSlots(scenes) {
+/**
+ * @param {object[]} scenes
+ * @param {object} [profileOrCadence] — full profile, or pre-resolved cadence
+ * @param {object} [hostVisualDensity]
+ * @param {object} [options] — { sceneLabels }
+ */
+export function compileVisualSlots(scenes, profileOrCadence = {}, hostVisualDensity = {}, options = {}) {
+  const isCadenceShape =
+    profileOrCadence?.intro && profileOrCadence?.body && profileOrCadence?.maxSlots != null && !profileOrCadence?.visual;
+  const cadence = isCadenceShape
+    ? profileOrCadence
+    : resolveVisualCadence(profileOrCadence || {}, hostVisualDensity);
+  const profile = isCadenceShape ? { visual: cadence } : profileOrCadence || {};
+
   // Group scenes by segmentId
   const segmentScenes = {};
   for (const scene of scenes) {
@@ -163,33 +190,60 @@ export function compileVisualSlots(scenes) {
     });
   }
 
-  // Generate visual slots
+  // D1: global narrative planner (default when not legacy)
+  if (!cadence.legacyUniformBody30s) {
+    const planned = planNarrativeVisualSlots({
+      scenes,
+      profile,
+      hostVisualDensity,
+      sceneLabels: options.sceneLabels || null,
+      segments
+    });
+    if (planned.usedPlanner && planned.visualSlots) {
+      return {
+        segments: planned.segments || segments,
+        visualSlots: planned.visualSlots,
+        densityPlan: {
+          planner: "narrative-density-v1",
+          budget: planned.budget,
+          measuredAudioSeconds: planned.measuredAudioSeconds,
+          cadenceSource: cadence.source
+        }
+      };
+    }
+  }
+
+  // Legacy / fallback: segment-local uniform partition
   let globalSlots = [];
   for (const seg of segments) {
-    const slots = buildVisualSlots(scenes, seg.segmentId, seg.startSeconds, seg.endSeconds);
-    // Assign segmentId to slots
+    const slots = buildVisualSlots(
+      scenes,
+      seg.segmentId,
+      seg.startSeconds,
+      seg.endSeconds,
+      cadence
+    );
     for (const slot of slots) {
       slot.segmentId = seg.segmentId;
     }
     globalSlots.push(...slots);
   }
 
-  // Map sourceSceneIds and primarySceneId
   globalSlots = globalSlots.map((slot, index) => {
     const visualOrder = index + 1;
     const visualSlotId = `visual-slot-${String(visualOrder).padStart(4, "0")}`;
 
-    // Overlapping scenes
     const overlapping = scenes.filter(scene => {
       return scene.startSeconds < slot.endSeconds && scene.endSeconds > slot.startSeconds;
     });
 
     const sourceSceneIds = overlapping.map(s => s.sceneId);
 
-    // Primary scene selection
-    // Overlap duration descending, then ordinal (order) ascending
     const candidates = overlapping.map(scene => {
-      const overlapDur = Math.max(0, Math.min(scene.endSeconds, slot.endSeconds) - Math.max(scene.startSeconds, slot.startSeconds));
+      const overlapDur = Math.max(
+        0,
+        Math.min(scene.endSeconds, slot.endSeconds) - Math.max(scene.startSeconds, slot.startSeconds)
+      );
       return {
         sceneId: scene.sceneId,
         overlapDur,
@@ -198,15 +252,14 @@ export function compileVisualSlots(scenes) {
       };
     });
 
-    // Exclude CTA from primary if possible
     const nonCta = candidates.filter(c => c.narrativeRole !== "cta");
     const activeCandidates = nonCta.length > 0 ? nonCta : candidates;
 
     activeCandidates.sort((a, b) => {
       if (Math.abs(a.overlapDur - b.overlapDur) > 0.001) {
-        return b.overlapDur - a.overlapDur; // Descending overlap
+        return b.overlapDur - a.overlapDur;
       }
-      return a.order - b.order; // Ascending order
+      return a.order - b.order;
     });
 
     const primarySceneId = activeCandidates[0]?.sceneId || null;
@@ -223,11 +276,24 @@ export function compileVisualSlots(scenes) {
       timingBand: slot.timingBand,
       extendedHold: slot.extendedHold,
       holdReason: slot.holdReason,
-      purpose: slot.purpose
+      purpose: slot.purpose,
+      cutReason: null,
+      cutScore: null,
+      continuityBlockId: null,
+      densityClass: null,
+      settingHint: null
     };
   });
 
-  return { segments, visualSlots: globalSlots };
+  return {
+    segments,
+    visualSlots: globalSlots,
+    densityPlan: {
+      planner: "uniform-partition-legacy",
+      budget: { min: cadence.minSlots, max: cadence.maxSlots, actual: globalSlots.length },
+      cadenceSource: cadence.source
+    }
+  };
 }
 
 export async function publishRenderPlanInput({ jobDir, candidate, currentApproval }) {

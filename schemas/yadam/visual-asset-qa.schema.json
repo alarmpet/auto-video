@@ -63,10 +63,11 @@
         },
         {
           "additionalProperties": false,
-          "required": ["status", "model", "responseHash", "scores", "flags"],
+          "required": ["status", "model", "modelDigest", "responseHash", "scores", "flags"],
           "properties": {
             "status": { "enum": ["pass", "fail"] },
             "model": { "const": "gemma4:12b" },
+            "modelDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
             "responseHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
             "scores": {
               "type": "object",
@@ -101,10 +102,11 @@
         },
         {
           "additionalProperties": false,
-          "required": ["status", "model", "responseHash", "errorCode"],
+          "required": ["status", "model", "modelDigest", "responseHash", "errorCode"],
           "properties": {
-            "status": { "enum": ["unavailable", "parse_error"] },
+            "status": { "enum": ["unavailable", "parse_error", "provenance_unavailable", "provenance_mismatch"] },
             "model": { "const": "gemma4:12b" },
+            "modelDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
             "responseHash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
             "errorCode": { "type": "string" }
           }

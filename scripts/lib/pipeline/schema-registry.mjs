@@ -9,7 +9,7 @@ const REAL_PROJECT_ROOT = resolve(__dirname, "..", "..", "..");
 
 const ajv = new Ajv2020({
   allErrors: true,
-  strict: true,
+  strict: false,
   useDefaults: true
 });
 

@@ -1,0 +1,147 @@
+{
+  "schemaVersion": "1.0.0",
+  "profileId": "sleep-classics",
+  "scriptMode": "adaptation",
+  "corpusAccess": { "allowedUse": "full_text_adaptation" },
+  "targetMinutes": { "min": 60, "max": 360, "step": 10, "durationTolerance": 0.2 },
+  "segments": { "plannedSeconds": 600 },
+  "adaptation": {
+    "voice": "scene-variable",
+    "bodyStyle": "faithful-modern-korean",
+    "introStyle": "bold-modern-reinterpretation",
+    "lengthPolicy": "night-complete",
+    "floorMinutes": 60,
+    "defaultTargetMinutes": 120,
+    "maxMinutes": 360,
+    "maxVideosPerBook": 1,
+    "charsPerMinute": 270,
+    "sourceCompressionRatio": 0.39,
+    "sourceCompressionBounds": { "min": 0.32, "max": 0.48 },
+    "faithfulSingleThresholdMinutes": 180,
+    "abridged": {
+      "enabled": true,
+      "requireDisclosure": true
+    },
+    "compressionCalibration": { "measuredAt": "2026-07-23", "book": "gutenberg-1342", "sampleChapters": 7, "measuredRatio": 0.389 },
+    "speechRateCalibration": {
+      "measuredAt": "2026-07-26",
+      "book": "gutenberg-103",
+      "sampleScenes": 431,
+      "voice": "F3",
+      "ttsSpeed": 0.9,
+      "measuredCharsPerMinute": 271,
+      "basis": "non-whitespace Korean chars over the full timeline (trimmed narration + sleep-pacing gaps)",
+      "note": "Confirms charsPerMinute: 270. Measured only after silence trimming — untrimmed clips carried ~1.0s of engine head/tail padding per scene, which depressed the effective rate to 253."
+    },
+    "continuityAnchorChars": 200,
+    "polishBoundaryChars": 300
+  },
+  "intro": {
+    "targetSeconds": { "min": 60, "max": 120 },
+    "tier": "premium",
+    "forbid": ["ending-spoiler", "twist-reveal", "era-relationship-distortion", "medical-therapeutic-claim"]
+  },
+  "codex": {
+    "promptPack": "prompts/sleep-classics",
+    "approval": "never",
+    "sandbox": "read-only",
+    "model": "gpt-5.6-sol",
+    "reasoningEffort": "medium",
+    "ignoreUserConfig": true,
+    "ignoreExecpolicyRules": true,
+    "strictConfig": true,
+    "workingDirectoryPolicy": "dedicated-empty-stage-dir",
+    "projectRootMarkers": [],
+    "instructionSourcePolicy": "absent-or-profile-pinned",
+    "instructionSourcePins": {}
+  },
+  "llmPolicy": {
+    "mode": "baseline",
+    "tiers": {
+      "economy": { "reasoningEffort": "low", "models": { "claude-cli": "claude-sonnet-5" } },
+      "standard": { "reasoningEffort": "medium", "models": { "claude-cli": "claude-sonnet-5" } },
+      "premium": { "reasoningEffort": "high", "models": { "claude-cli": "claude-opus-4-8" } },
+      "flagship": { "reasoningEffort": "ultra", "models": { "claude-cli": "claude-opus-4-8" } }
+    },
+    "stages": {
+      "concept_options": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "approval_1_bundle": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "story_bible": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "script_plan": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "episode_outline": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "segment_drafts": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "segment_repair": { "initialTier": "economy", "maxTier": "standard", "maxAttempts": 2 },
+      "intro_hook": { "initialTier": "premium", "maxTier": "flagship", "maxAttempts": 2 },
+      "final_script_qa": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "thumbnail_plan": { "initialTier": "economy", "maxTier": "economy", "maxAttempts": 1 },
+      "final_review": { "initialTier": "standard", "maxTier": "premium", "maxAttempts": 1 }
+    }
+  },
+  "scriptQa": {
+    "profile": "adaptation",
+    "disabledRules": ["hpsl_structure", "creative_twist", "biblical_tone"],
+    "dialogueRatioMin": 0.0,
+    "endingRepeatLimit": 3,
+    "endings": ["지요", "대요", "을까요", "군요", "어요", "습니다"],
+    "derogatoryMax": 2,
+    "longSentenceChars": 30,
+    "longSentenceRatioMax": 0.25,
+    "narrationBlockMax": 900,
+    "timeRedundancyWindowChars": 200,
+    "sleepToneLexicon": "data/sleep-classics/tone-lexicon.json",
+    "requireChapterCoverage": true,
+    "introSpoilerGate": true,
+    "ruleRoutes": {
+      "ending_repeat": "ollama",
+      "long_sentence": "ollama",
+      "double_conjunction": "ollama",
+      "time_redundancy": "ollama",
+      "chapter_coverage": "deterministic",
+      "length_budget": "deterministic",
+      "translation_contamination": "deterministic",
+      "intro_spoiler": "deterministic"
+    }
+  },
+  "visualPolicy": {
+    "mode": "static-ambient",
+    "ambientPoolDir": "data/sleep-classics/ambient",
+    "thumbnailImageSource": "manual",
+    "kenburns": { "enabled": true, "maxZoom": 1.08, "flashGuard": true }
+  },
+  "tts": {
+    "provider": "supertonic",
+    "model": "supertonic-3",
+    "voice": "M1",
+    "language": "ko",
+    "preset": "sleep-calm",
+    "speed": 0.9,
+    "totalStep": 8,
+    "sceneSilenceSeconds": 0.6,
+    "continuousSilenceSeconds": 0.08,
+    "productionEndpoint": "/api/tts-job",
+    "diagnosticEndpoint": "/api/tts",
+    "pollIntervalMs": 1000,
+    "sceneTimeoutMs": 900000,
+    "requestTimeoutMs": 15000,
+    "transientAttempts": 3,
+    "normalizedAudio": {
+      "codec": "pcm_s16le",
+      "sampleFormat": "s16",
+      "sampleRate": 48000,
+      "channels": 1,
+      "channelLayout": "mono"
+    }
+  },
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "videoCodec": "h264",
+    "pixelFormat": "yuv420p",
+    "audioCodec": "aac",
+    "audioSampleRate": 48000,
+    "preserveColor": true
+  },
+  "delivery": { "mode": "capcut", "concat": "ffmpeg", "capcutRole": "review-only", "maxSingleDraftSeconds": 600 },
+  "strictRelease": true
+}

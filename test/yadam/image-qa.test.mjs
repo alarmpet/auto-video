@@ -1,9 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { inspectPng } from "../../scripts/lib/yadam/images/raster-inspector.mjs";
-import { decideCritic } from "../../scripts/lib/yadam/images/visual-qa.mjs";
+import { decideCritic, evaluateVisualQa } from "../../scripts/lib/yadam/images/visual-qa.mjs";
+import { validateSchema } from "../../scripts/lib/pipeline/schema-registry.mjs";
 import sharp from "sharp";
+
+const VALID_RESULT = {
+  scores: { contextMatch: 8, focalCharacterMatch: 7, eraWardrobeMatch: 8, colorStyleMatch: 8 },
+  flags: {
+    requiredFocalSubjectPresent: true,
+    unexpectedFocalSubject: false,
+    readableText: false,
+    watermark: false,
+    modernObject: false,
+    severeAnatomyDefect: false,
+    minorSafetyViolation: false,
+    reservedTextRectClear: null,
+    faceInTextRect: null,
+    criticalObjectInTextRect: null,
+    subjectPlacementMatch: null
+  }
+};
 
 async function coloredPng(width = 1024, height = 576) {
   const channels = 4;
@@ -39,23 +58,81 @@ test("decideCritic checks thresholds and flags correctly", () => {
   const mockRequest = { identity: { characterId: "char" }, purpose: "scene" };
   const mockResult = {
     status: "ok",
-    value: {
-      scores: { contextMatch: 8, focalCharacterMatch: 7, eraWardrobeMatch: 8, colorStyleMatch: 8 },
-      flags: {
-        requiredFocalSubjectPresent: true,
-        unexpectedFocalSubject: false,
-        readableText: false,
-        watermark: false,
-        modernObject: false,
-        severeAnatomyDefect: false,
-        minorSafetyViolation: false,
-        reservedTextRectClear: null,
-        faceInTextRect: null,
-        criticalObjectInTextRect: null,
-        subjectPlacementMatch: null
-      }
-    }
+    value: VALID_RESULT
   };
   const dec = decideCritic({ request: mockRequest, result: mockResult, thresholds });
   assert.equal(dec.status, "pass");
+});
+
+test("visual QA preserves critic digest provenance and never accepts a mismatch result", async () => {
+  const bytes = await coloredPng();
+  const modelDigest = "a".repeat(64);
+  const base = {
+    asset: { assetId: "slot-001", visualSlotId: "slot-001", bytes },
+    request: {
+      visualSlotId: "slot-001",
+      render: { width: 1024, height: 576 },
+      identity: { characterId: "char" },
+      purpose: "scene"
+    },
+    referenceBytes: [],
+    duplicateOwners: new Map(),
+    profile: {
+      visual: {
+        qa: {
+          sourceColorPixelRatioMin: 0.1,
+          contextMin: 7,
+          identityMin: 6,
+          eraWardrobeMin: 7,
+          colorStyleMin: 7
+        }
+      }
+    },
+    repairAttemptUsed: false
+  };
+  const accepted = await evaluateVisualQa({
+    ...base,
+    critic: { async inspect() { return { status: "ok", model: "gemma4:12b", modelDigest, responseHash: "b".repeat(64), value: VALID_RESULT }; } }
+  });
+  assert.equal(accepted.status, "pass");
+  assert.equal(accepted.critic.modelDigest, modelDigest);
+
+  const rejected = await evaluateVisualQa({
+    ...base,
+    critic: { async inspect() { return { status: "provenance_mismatch", model: "gemma4:12b", modelDigest, errorCode: "vision_model_digest_mismatch" }; } }
+  });
+  assert.equal(rejected.status, "needs_review");
+  assert.equal(rejected.repairAllowed, false);
+  assert.equal(rejected.critic.modelDigest, modelDigest);
+  assert.equal(rejected.critic.responseHash, null);
+
+  const qaBase = {
+    schemaVersion: "1.0.0",
+    assetId: "slot-001",
+    visualSlotId: "slot-001",
+    purpose: "scene",
+    attempt: 1,
+    compiledRequestHash: "c".repeat(64),
+    asset: { path: "assets/slot-001.png", sha256: "d".repeat(64), width: 1024, height: 576 },
+    deterministic: Object.fromEntries([
+      "status",
+      "format",
+      "sizeBytes",
+      "meanLuminance",
+      "luminanceStdDev",
+      "visiblePixelRatio",
+      "colorPixelRatio",
+      "failures"
+    ].map(key => [key, accepted.deterministic[key]])),
+    failedAxes: [],
+    repairAttemptUsed: false
+  };
+  const schemaPath = join(process.cwd(), "schemas", "yadam", "visual-asset-qa.schema.json");
+  await assert.doesNotReject(validateSchema(schemaPath, { ...qaBase, critic: accepted.critic, status: "pass" }));
+  await assert.doesNotReject(validateSchema(schemaPath, {
+    ...qaBase,
+    critic: rejected.critic,
+    failedAxes: rejected.failedAxes,
+    status: "needs_review"
+  }));
 });

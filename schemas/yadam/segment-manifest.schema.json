@@ -1,52 +1,181 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://auto-video.local/schemas/yadam/segment-manifest.schema.json",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "profileId",
-    "renderManifestPath",
-    "renderManifestHash",
-    "fps",
-    "segments"
+  "title": "yadam segment manifest",
+  "description": "1.0.0 / omitted deliveryMode = ffmpeg-legacy (finalPath MP4). 1.1.0 + deliveryMode=capcut-editable uses packagePath (no burn-in MP4).",
+  "oneOf": [
+    { "$ref": "#/$defs/manifestLegacy" },
+    { "$ref": "#/$defs/manifestFfmpegLegacy" },
+    { "$ref": "#/$defs/manifestCapcut" }
   ],
-  "properties": {
-    "profileId": { "const": "yadam" },
-    "renderManifestPath": { "type": "string", "pattern": "^(?!\\/)(?!.*\\\\)(?!.*:)(?!.*\\.\\.)[a-zA-Z0-9_\\-\\/\\.]+$" },
-    "renderManifestHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "fps": { "const": 24 },
-    "segments": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "segmentId",
-          "plannedDurationSeconds",
-          "measuredAudioSeconds",
-          "renderDurationSeconds",
-          "finalDurationSeconds",
-          "cumulativeStartSeconds",
-          "cumulativeEndSeconds",
-          "dir",
-          "finalPath",
-          "finalSha256",
-          "qaPath",
-          "qaSha256"
-        ],
-        "properties": {
-          "segmentId": { "type": "string" },
-          "plannedDurationSeconds": { "type": "number", "minimum": 0 },
-          "measuredAudioSeconds": { "type": "number", "minimum": 0 },
-          "renderDurationSeconds": { "type": "number", "minimum": 0 },
-          "finalDurationSeconds": { "type": "number", "minimum": 0 },
-          "cumulativeStartSeconds": { "type": "number", "minimum": 0 },
-          "cumulativeEndSeconds": { "type": "number", "minimum": 0 },
-          "dir": { "type": "string", "pattern": "^(?!\\/)(?!.*\\\\)(?!.*:)(?!.*\\.\\.)[a-zA-Z0-9_\\-\\/\\.]+$" },
-          "finalPath": { "type": "string", "pattern": "^(?!\\/)(?!.*\\\\)(?!.*:)(?!.*\\.\\.)[a-zA-Z0-9_\\-\\/\\.]+$" },
-          "finalSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "qaPath": { "type": "string", "pattern": "^(?!\\/)(?!.*\\\\)(?!.*:)(?!.*\\.\\.)[a-zA-Z0-9_\\-\\/\\.]+$" },
-          "qaSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "relPath": {
+      "type": "string",
+      "pattern": "^(?!\\/)(?!.*\\\\)(?!.*:)(?!.*\\.\\.)[a-zA-Z0-9_\\-\\/\\.]+$"
+    },
+    "segmentTiming": {
+      "type": "object",
+      "required": [
+        "segmentId",
+        "plannedDurationSeconds",
+        "measuredAudioSeconds",
+        "renderDurationSeconds",
+        "finalDurationSeconds",
+        "cumulativeStartSeconds",
+        "cumulativeEndSeconds",
+        "dir"
+      ],
+      "properties": {
+        "segmentId": { "type": "string" },
+        "plannedDurationSeconds": { "type": "number", "minimum": 0 },
+        "measuredAudioSeconds": { "type": "number", "minimum": 0 },
+        "renderDurationSeconds": { "type": "number", "minimum": 0 },
+        "finalDurationSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeStartSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeEndSeconds": { "type": "number", "minimum": 0 },
+        "dir": { "$ref": "#/$defs/relPath" }
+      }
+    },
+    "segmentFfmpeg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "segmentId",
+        "plannedDurationSeconds",
+        "measuredAudioSeconds",
+        "renderDurationSeconds",
+        "finalDurationSeconds",
+        "cumulativeStartSeconds",
+        "cumulativeEndSeconds",
+        "dir",
+        "finalPath",
+        "finalSha256",
+        "qaPath",
+        "qaSha256"
+      ],
+      "properties": {
+        "segmentId": { "type": "string" },
+        "plannedDurationSeconds": { "type": "number", "minimum": 0 },
+        "measuredAudioSeconds": { "type": "number", "minimum": 0 },
+        "renderDurationSeconds": { "type": "number", "minimum": 0 },
+        "finalDurationSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeStartSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeEndSeconds": { "type": "number", "minimum": 0 },
+        "dir": { "$ref": "#/$defs/relPath" },
+        "finalPath": { "$ref": "#/$defs/relPath" },
+        "finalSha256": { "$ref": "#/$defs/sha256" },
+        "qaPath": { "$ref": "#/$defs/relPath" },
+        "qaSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "segmentCapcut": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "segmentId",
+        "plannedDurationSeconds",
+        "measuredAudioSeconds",
+        "renderDurationSeconds",
+        "finalDurationSeconds",
+        "cumulativeStartSeconds",
+        "cumulativeEndSeconds",
+        "dir",
+        "packagePath",
+        "packageSha256",
+        "qaPath",
+        "qaSha256"
+      ],
+      "properties": {
+        "segmentId": { "type": "string" },
+        "plannedDurationSeconds": { "type": "number", "minimum": 0 },
+        "measuredAudioSeconds": { "type": "number", "minimum": 0 },
+        "renderDurationSeconds": { "type": "number", "minimum": 0 },
+        "finalDurationSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeStartSeconds": { "type": "number", "minimum": 0 },
+        "cumulativeEndSeconds": { "type": "number", "minimum": 0 },
+        "dir": { "$ref": "#/$defs/relPath" },
+        "packagePath": { "$ref": "#/$defs/relPath" },
+        "packageSha256": { "$ref": "#/$defs/sha256" },
+        "qaPath": { "$ref": "#/$defs/relPath" },
+        "qaSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "topCommon": {
+      "profileId": { "const": "yadam" },
+      "renderManifestPath": { "$ref": "#/$defs/relPath" },
+      "renderManifestHash": { "$ref": "#/$defs/sha256" },
+      "fps": { "const": 24 }
+    },
+    "manifestLegacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "renderManifestPath",
+        "renderManifestHash",
+        "fps",
+        "segments"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.0.0" },
+        "profileId": { "const": "yadam" },
+        "renderManifestPath": { "$ref": "#/$defs/relPath" },
+        "renderManifestHash": { "$ref": "#/$defs/sha256" },
+        "fps": { "const": 24 },
+        "segments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/segmentFfmpeg" }
+        }
+      }
+    },
+    "manifestFfmpegLegacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "deliveryMode",
+        "profileId",
+        "renderManifestPath",
+        "renderManifestHash",
+        "fps",
+        "segments"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.1.0" },
+        "deliveryMode": { "const": "ffmpeg-legacy" },
+        "profileId": { "const": "yadam" },
+        "renderManifestPath": { "$ref": "#/$defs/relPath" },
+        "renderManifestHash": { "$ref": "#/$defs/sha256" },
+        "fps": { "const": 24 },
+        "segments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/segmentFfmpeg" }
+        }
+      }
+    },
+    "manifestCapcut": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "deliveryMode",
+        "profileId",
+        "renderManifestPath",
+        "renderManifestHash",
+        "fps",
+        "segments"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.1.0" },
+        "deliveryMode": { "const": "capcut-editable" },
+        "profileId": { "const": "yadam" },
+        "renderManifestPath": { "$ref": "#/$defs/relPath" },
+        "renderManifestHash": { "$ref": "#/$defs/sha256" },
+        "fps": { "const": 24 },
+        "segments": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/segmentCapcut" }
         }
       }
     }

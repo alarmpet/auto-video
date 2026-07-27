@@ -25,8 +25,8 @@ export function decideCritic({ request, result, thresholds }) {
 }
 
 function projectCriticEvidence(result, decision) {
-  if (result.status === "ok") return { status: decision.criticStatus, model: result.model, responseHash: result.responseHash, scores: result.value.scores, flags: result.value.flags };
-  return { status: result.status, model: result.model, responseHash: result.responseHash ?? null, errorCode: result.errorCode };
+  if (result.status === "ok") return { status: decision.criticStatus, model: result.model, modelDigest: result.modelDigest, responseHash: result.responseHash, scores: result.value.scores, flags: result.value.flags };
+  return { status: result.status, model: result.model, modelDigest: result.modelDigest, responseHash: result.responseHash ?? null, errorCode: result.errorCode };
 }
 
 export async function evaluateVisualQa({ asset, request, referenceBytes, duplicateOwners, profile, critic, repairAttemptUsed, signal }) {

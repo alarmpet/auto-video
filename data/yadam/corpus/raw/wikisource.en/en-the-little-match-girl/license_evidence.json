@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceEditionId": "wikisource.en:The_Little_Match_Girl",
+  "sourceUrl": "https://en.wikisource.org/wiki/The_Little_Match_Girl",
+  "language": "en",
+  "licenseClass": "public_domain",
+  "allowedUse": "full_text_adaptation",
+  "authorName": "Hans Christian Andersen",
+  "authorDeathYear": 1875,
+  "firstPublicationYear": 1845,
+  "translationOf": null,
+  "modernEditionRisk": "low",
+  "licenseNotes": "Wikisource Public Domain text imported with verified author death year.",
+  "importedAt": "2026-07-23T17:23:36.793Z",
+  "sha256": "367fc3eb667873b6a577cf2760bf8044ad8c6d34ff94e057d806b66cfdd8cafd"
+}

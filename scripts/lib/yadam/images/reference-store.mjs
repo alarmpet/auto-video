@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { writeCanonicalJson, writeCanonicalJsonExclusive } from "../../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../../pipeline/artifact-store.mjs";
-import { hashCanonical } from "../../pipeline/canonical-json.mjs";
+import { hashCanonical, sha256Bytes } from "../../pipeline/canonical-json.mjs";
 import { assertRealPathWithin } from "../../pipeline/path-policy.mjs";
 import { validateSchema } from "../../pipeline/schema-registry.mjs";
 import { sha256File } from "./model-lock.mjs";
@@ -94,12 +94,20 @@ export async function writeProvisionalReferenceSet({ jobDir, jobId, revision, cr
     artifactDependencies[`raster:${item.characterId}:${item.variantId}`] = primarySha256;
   }
 
+  if (dependencies.identityDistinctnessReportHash) {
+    if (!/^[0-9a-f]{64}$/.test(dependencies.identityDistinctnessReportHash)) {
+      throw Object.assign(new Error("reference dependency invalid: identityDistinctnessReportHash"), { code: "reference_dependency_invalid" });
+    }
+    artifactDependencies.identityDistinctnessReport = dependencies.identityDistinctnessReportHash;
+  }
+
   const setVal = {
     schemaVersion: "1.0.0",
     jobId,
     revision,
     createdAt,
     semanticHash: dependencies.semanticHash,
+    ...(dependencies.identityDistinctnessReportHash ? { identityDistinctnessReportHash: dependencies.identityDistinctnessReportHash } : {}),
     references: normalizedRefs
   };
 
@@ -108,7 +116,18 @@ export async function writeProvisionalReferenceSet({ jobDir, jobId, revision, cr
   const rStr = String(revision).padStart(3, "0");
   const relativeSetPath = `assets/character-references/reference-set-r${rStr}.json`;
   const setPath = join(jobDir, relativeSetPath);
-  const writeRes = await writeCanonicalJsonExclusive(setPath, setVal);
+  let writeRes;
+  try {
+    writeRes = await writeCanonicalJsonExclusive(setPath, setVal);
+  } catch (err) {
+    if (err.code === "immutable_target_exists") {
+      // File already exists from a previous run — read it back and reuse
+      const existingBytes = await readFile(setPath);
+      writeRes = { path: setPath, sha256: sha256Bytes(existingBytes), sizeBytes: existingBytes.byteLength };
+    } else {
+      throw err;
+    }
+  }
 
   const pointer = {
     schemaVersion: "1.0.0",

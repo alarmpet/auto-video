@@ -3,12 +3,22 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.16.0" },
+  "engines": {
+    "node": ">=22.16.0"
+  },
   "scripts": {
     "test:yadam": "npm run test:yadam:node && npm run test:yadam:script",
     "test:yadam:node": "node --test \"test/yadam/**/*.test.mjs\"",
     "test:yadam:script": "node scripts/run-yadam-script-tests.mjs",
-    "test:yadam:image": "node --test test/yadam/visual-source-disposition.test.mjs test/yadam/image-config.test.mjs test/yadam/image-workflow.test.mjs test/yadam/image-provider.test.mjs test/yadam/resource-lock.test.mjs test/yadam/image-qa.test.mjs test/yadam/thumbnail.test.mjs test/yadam/image-service.test.mjs",
+    "test:yadam:image": "node --test test/yadam/visual-source-disposition.test.mjs test/yadam/image-config.test.mjs test/yadam/image-workflow.test.mjs test/yadam/image-provider.test.mjs test/yadam/image-provider-factory.test.mjs test/yadam/resource-lock.test.mjs test/yadam/image-qa.test.mjs test/yadam/thumbnail.test.mjs test/yadam/image-service.test.mjs",
+    "test:yadam:delivery": "node --test test/yadam/schema-image-manifest-1.1.test.mjs test/yadam/schema-segment-manifest-1.1.test.mjs test/yadam/delivery-mode.test.mjs test/yadam/preflight-suite.test.mjs test/yadam/capcut-qa-adapter-guard.test.mjs test/yadam/image-provider-factory.test.mjs test/yadam/google-flow-provider.test.mjs test/yadam/capcut-edit-plan.test.mjs test/yadam/capcut-assemble-smoke.test.mjs test/yadam/account-router.test.mjs test/yadam/dashboard-job-index.test.mjs",
+    "yadam:flow-smoke": "node scripts/yadam-flow-image-smoke.mjs",
+    "yadam:capcut-smoke": "node scripts/yadam-capcut-smoke.mjs",
+    "yadam:capcut-smoke:live": "node scripts/yadam-capcut-smoke-live.mjs",
+    "yadam:dashboard": "node scripts/yadam-dashboard-server.mjs",
+    "yadam:full-smoke": "node scripts/yadam-full-mock-smoke.mjs",
+    "yadam:flow-bridge": "node scripts/yadam-flow-bridge.mjs",
+    "setup:capcut": "powershell -File scripts/setup-capcut-runtime.ps1",
     "auto-video": "node scripts/auto-video-pipeline.mjs",
     "yadam:image-host": "node scripts/yadam-image-host.mjs",
     "yadam:image-stage": "node scripts/yadam-image-stage.mjs",
@@ -17,6 +27,7 @@
   "dependencies": {
     "ajv": "8.20.0",
     "json-canonicalize": "2.0.0",
+    "playwright": "^1.61.1",
     "sharp": "0.35.3",
     "yaml": "2.9.0"
   }

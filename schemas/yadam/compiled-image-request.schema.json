@@ -63,13 +63,65 @@
       "additionalProperties": false,
       "required": ["shotSize", "cameraAngle", "focalPosition", "focalHeadcount", "gaze", "reservedTextRect"],
       "properties": {
-        "shotSize": { "enum": ["close-up", "medium", "wide", "establishing"] },
-        "cameraAngle": { "enum": ["eye-level", "low", "high", "three-quarter"] },
-        "focalPosition": { "enum": ["left", "center", "right", "background"] },
-        "focalHeadcount": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "shotSize": {
+          "enum": ["close-up", "medium", "wide", "establishing", "medium-close", "over-shoulder"]
+        },
+        "cameraAngle": {
+          "enum": [
+            "eye-level", "low", "high", "three-quarter",
+            "eye-level wide", "three-quarter angle", "slight low angle",
+            "high angle looking down", "profile side view", "over-shoulder"
+          ]
+        },
+        "focalPosition": {
+          "enum": ["left", "center", "right", "background", "left-third", "right-third", "center-background", "far-face"]
+        },
+        "focalHeadcount": { "type": "integer", "minimum": 0, "maximum": 3 },
         "gaze": { "enum": ["camera", "left", "right", "down", "away"] },
+        "framing": {
+          "oneOf": [
+            { "type": "null" },
+            { "enum": ["solo", "two-shot", "three-shot", "over-shoulder"] }
+          ]
+        },
+        "compositionHint": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
         "reservedTextRect": { "oneOf": [{ "type": "null" }, { "type": "array", "prefixItems": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }, { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }], "minItems": 4, "maxItems": 4 }] }
       }
+    },
+    "castOnFrame": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["characterId", "role", "referencePath", "referenceSha256", "referenceStatus"],
+        "properties": {
+          "characterId": { "type": "string", "minLength": 1 },
+          "displayName": { "type": "string" },
+          "role": {
+            "enum": [
+              "primary",
+              "speaker",
+              "addressee",
+              "eavesdropper",
+              "witness",
+              "antagonist",
+              "supporting"
+            ]
+          },
+          "referencePath": { "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+          "referenceSha256": {
+            "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9a-f]{64}$" }]
+          },
+          "referenceStatus": { "enum": ["none", "provisional", "approved"] },
+          "appearanceAnchors": { "type": "array", "items": { "type": "string" } },
+          "wardrobeAnchors": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "castConfidence": {
+      "oneOf": [{ "type": "null" }, { "enum": ["high", "medium", "low"] }]
     },
     "positivePrompt": { "type": "string", "minLength": 40 },
     "negativePrompt": { "type": "string", "minLength": 40 },

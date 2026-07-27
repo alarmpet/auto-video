@@ -1,6 +1,19 @@
 import { readFile, writeFile, rename, lstat, rm, mkdir } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+
+function probeDuration(filePath) {
+  try {
+    const out = execFileSync("ffprobe", [
+      "-v", "error", "-show_entries", "format=duration",
+      "-of", "default=nw=1:nk=1", filePath
+    ], { encoding: "utf8" }).trim();
+    return parseFloat(out) || 0;
+  } catch {
+    return 0;
+  }
+}
 import { loadJob } from "../pipeline/job-store.mjs";
 import { writeCanonicalJson, writeBinaryAtomic } from "../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../pipeline/artifact-store.mjs";
@@ -130,33 +143,57 @@ export async function buildHermesCompatibility({ jobDir, renderManifest }) {
     const keyframesManifest = { keyframes: compatKeyframes };
     await validateSchema(COMPATIBILITY_SCHEMA, keyframesManifest);
 
-    // 3. Build visual-timeline.json
+    const manifestWritePath = join(keyframesDir, "manifest.json");
+    await writeCanonicalJson(manifestWritePath, {
+      keyframes: compatKeyframes,
+      scenes: compatKeyframes
+    });
+    // Measure actual WAV durations for this segment's scenes
+    const voiceDirPath = join(jobDir, `compat/hermes/${segId}/voice`);
+    const wavDurations = [];
+    for (const ls of localScenes) {
+      const paddedOrder = String(ls.order).padStart(2, "0");
+      const wavPath = join(voiceDirPath, `voice_${paddedOrder}.wav`);
+      const dur = existsSync(wavPath) ? probeDuration(wavPath) : (ls.durationSeconds || 2);
+      wavDurations.push(dur);
+    }
+    const totalAudioSec = wavDurations.reduce((a, b) => a + b, 0);
+    const plannedDur = segment.measuredAudioSeconds || segment.plannedDurationSeconds || totalAudioSec || 1;
+    const audioRatio = totalAudioSec > 0 ? totalAudioSec / plannedDur : 1;
+
+    // Build visual-timeline scenes aligned to actual audio time
     const compatTimelineScenes = [];
     for (let i = 0; i < localSlots.length; i++) {
       const slot = localSlots[i];
+      const slotOrigStart = slot.startSeconds - segmentStart;
+      const slotOrigEnd = slot.endSeconds - segmentStart;
+      const actualStart = slotOrigStart * audioRatio;
+      const actualEnd = slotOrigEnd * audioRatio;
+      const actualDur = actualEnd - actualStart;
       compatTimelineScenes.push({
         order: i + 1,
         visualOrder: slot.visualOrder,
         visualSlotId: slot.visualSlotId,
         sourceSceneIds: slot.sourceSceneIds,
         primarySceneId: slot.primarySceneId,
-        startSeconds: slot.startSeconds - segmentStart,
-        endSeconds: slot.endSeconds - segmentStart,
-        durationSeconds: slot.durationSeconds,
+        startSeconds: actualStart,
+        endSeconds: actualEnd,
+        durationSeconds: actualDur,
         timingBand: slot.timingBand,
         extendedHold: slot.extendedHold,
         holdReason: slot.holdReason
       });
     }
 
+    const segmentAudioSec = totalAudioSec || segment.measuredAudioSeconds || segment.plannedDurationSeconds;
     const visualTimeline = {
       schemaVersion: "1.0.0",
       profileId: "yadam",
       segmentId: segId,
       plannedDurationSeconds: segment.plannedDurationSeconds,
-      measuredAudioSeconds: segment.measuredAudioSeconds,
-      renderDurationSeconds: segment.measuredAudioSeconds,
-      durationSeconds: segment.measuredAudioSeconds,
+      measuredAudioSeconds: segmentAudioSec,
+      renderDurationSeconds: segmentAudioSec,
+      durationSeconds: segmentAudioSec,
       scenes: compatTimelineScenes
     };
 
@@ -210,6 +247,11 @@ export async function buildHermesCompatibility({ jobDir, renderManifest }) {
 
     // 5. Verify subtitles.srt exists
     const srtPath = join(jobDir, `compat/hermes/${segId}/subtitles.srt`);
+    const sourceSrtPath = join(jobDir, `script/subtitles/${segId}.srt`);
+    if (existsSync(sourceSrtPath)) {
+      const srtBytes = await readFile(sourceSrtPath);
+      await writeBinaryAtomic(srtPath, srtBytes);
+    }
     if (!existsSync(srtPath)) {
       throw new Error(`Subtitles sidecar missing for segment ${segId}`);
     }
@@ -218,8 +260,12 @@ export async function buildHermesCompatibility({ jobDir, renderManifest }) {
     const scenePlanPath = join(jobDir, `compat/hermes/${segId}/sceneplan.json`);
     const keyframesManifestPath = join(keyframesDir, "manifest.json");
 
-    await writeCanonicalJson(scenePlanPath, compatScenes);
-    await writeCanonicalJson(keyframesManifestPath, keyframesManifest);
+    // Assembler reads scenePlan.scenes, so wrap array in { scenes: [...] }
+    await writeCanonicalJson(scenePlanPath, { scenes: compatScenes });
+    await writeCanonicalJson(keyframesManifestPath, {
+      keyframes: compatKeyframes,
+      scenes: compatKeyframes
+    });
 
     // Collect dependency hashes
     const depHashes = {

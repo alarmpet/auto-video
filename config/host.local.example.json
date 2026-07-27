@@ -2,10 +2,85 @@
   "schemaVersion": "1.0.0",
   "workspaceRoot": "C:/Users/petbl/auto-video",
   "exportsRoot": "C:/Users/petbl/auto-video/exports",
+  "image": {
+    "provider": "google-flow",
+    "comfyuiEnabled": false,
+    "ollamaVisionEnabled": true
+  },
+  "googleFlow": {
+    "chromePath": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "profilesRoot": "C:/Users/petbl/auto-video/exports/browser-profiles",
+    "defaultProfile": "flow-profile",
+    "headless": false,
+    "aspectRatio": "16:9",
+    "outputMode": "image",
+    "minSubmitGapMs": 60000,
+    "failureCooldownMs": 1800000,
+    "accountRoutingEnabled": false,
+    "accountBatchSize": 30,
+    "slots": [
+      { "id": "flow-profile", "priority": 100, "enabled": true, "label": "default" },
+      { "id": "flow-b", "priority": 90, "enabled": false, "label": "slot-b" }
+    ],
+    "bridgeCmd": "node C:/Users/petbl/auto-video/scripts/yadam-flow-bridge.mjs"
+  },
+  "delivery": {
+    "mode": "capcut-editable",
+    "capcut": {
+      "pythonVenv": "C:/Users/petbl/auto-video/.venv-capcut/Scripts/python.exe",
+      "pycapcutPin": "0.0.3",
+      "draftsDir": "C:/Users/petbl/AppData/Local/CapCut/User Data/Projects/com.lveditor.draft",
+      "capcutExe": "C:/Users/petbl/AppData/Local/CapCut/Apps/CapCut.exe",
+      "recipe": "full-video",
+      "aspectRatio": "16:9",
+      "nativeImageMode": "derived-video",
+      "openEditorOnComplete": true,
+      "maxDurationSeconds": 600
+    }
+  },
   "codex": {
-    "executable": "C:/Users/petbl/AppData/Local/OpenAI/Codex/bin/a7c12ebff69fb123/codex.exe",
-    "verifiedVersion": "codex-cli 0.144.0-alpha.4",
+    "executable": "C:/Users/petbl/AppData/Local/OpenAI/Codex/bin/5dee10576ec7a5b8/codex.exe",
+    "verifiedVersion": "codex-cli",
     "versionTimeoutMs": 15000
+  },
+  "llm": {
+    "ollamaTextEnabled": false,
+    "defaultEngine": "auto",
+    "allowFallback": true,
+    "fallbackOrder": [
+      "claude-cli",
+      "codex-cli",
+      "antigravity-cli",
+      "grok-build-cli"
+    ],
+    "engines": {
+      "codex-cli": {
+        "executable": "C:/Users/petbl/AppData/Local/OpenAI/Codex/bin/5dee10576ec7a5b8/codex.exe",
+        "model": "gpt-5.6-sol",
+        "reasoningEffort": "ultra",
+        "capabilities": {
+          "models": ["gpt-5.6-sol"],
+          "reasoningEfforts": ["low", "medium", "high", "ultra"]
+        }
+      },
+      "claude-cli": {
+        "executable": "C:/Users/petbl/.local/bin/claude.exe",
+        "model": null,
+        "capabilities": {
+          "models": ["claude-opus-4-8", "claude-sonnet-5"],
+          "reasoningEfforts": ["low", "medium", "high", "ultra"]
+        }
+      },
+      "antigravity-cli": {
+        "executable": "C:/Users/petbl/AppData/Local/agy/bin/agy.exe",
+        "model": null
+      },
+      "grok-build-cli": {
+        "executable": "C:/Users/petbl/.grok/bin/grok.exe",
+        "model": null
+      }
+    },
+    "notes": "Override with env YADAM_LLM_ENGINE=claude-cli|codex-cli|antigravity-cli|grok-build-cli|auto. Paths mirror coupang-story-shorts-lab subscription CLIs."
   },
   "ffmpeg": {
     "executable": "C:/Users/petbl/AppData/Local/Microsoft/WinGet/Packages/Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.1.1-full_build/bin/ffmpeg.exe",
@@ -31,6 +106,9 @@
     "startupTimeoutMs": 180000,
     "promptTimeoutMs": 900000
   },
-  "ollama": { "baseUrl": "http://127.0.0.1:11434", "visionModel": "gemma4:12b", "requestTimeoutMs": 180000 },
+  "ollama": {
+    "baseUrl": "http://127.0.0.1:11434",
+    "requestTimeoutMs": 180000
+  },
   "gpuLockPath": "C:/Users/petbl/auto-video/exports/.locks/gpu.lock"
 }

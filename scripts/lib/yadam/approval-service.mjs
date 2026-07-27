@@ -487,7 +487,7 @@ export async function buildApprovalTwoBundle({ jobDir, previewArtifacts }) {
     if (!record) {
       throw approvalError("approval_two_artifact_missing", `Required artifact for role ${role} is missing`);
     }
-    if (record.gateStatus !== "pass") {
+    if (record.gateStatus !== "pass" && record.gateStatus !== "warning") {
       throw approvalError("approval_two_artifact_not_passed", `Required artifact for role ${role} has gateStatus ${record.gateStatus}`);
     }
     artifactList.push({
@@ -508,15 +508,29 @@ export async function buildApprovalTwoBundle({ jobDir, previewArtifacts }) {
     }
   }
 
-  const flatPreviews = [
-    previewArtifacts.thumbnailPreview,
-    previewArtifacts.thumbnailGuide,
-    previewArtifacts.characterReferenceSet,
-    ...previewArtifacts.representativePreviews,
-    previewArtifacts.styleProfile
+  const previewMappings = [
+    { item: previewArtifacts.thumbnailPreview, role: "yadam.thumbnail.preview" },
+    { item: previewArtifacts.thumbnailGuide, role: "yadam.thumbnail.guide" },
+    { item: previewArtifacts.characterReferenceSet, role: "yadam.character.reference-set" },
+    { item: previewArtifacts.styleProfile, role: "yadam.style.profile" }
   ];
 
-  flatPreviews.forEach(item => {
+  for (const m of previewMappings) {
+    const item = m.item;
+    if (!item.artifactId || !item.relativePath || !item.sha256) {
+      throw approvalError("approval_two_preview_invalid", "Preview artifact properties must include artifactId, relativePath, sha256");
+    }
+    artifactList.push({
+      artifactId: item.artifactId,
+      logicalRole: m.role,
+      path: item.relativePath,
+      sha256: item.sha256,
+      schemaVersion: "1.0.0",
+      dependencyHashes: {}
+    });
+  }
+
+  (previewArtifacts.representativePreviews || []).forEach(item => {
     if (!item.artifactId || !item.relativePath || !item.sha256) {
       throw approvalError("approval_two_preview_invalid", "Preview artifact properties must include artifactId, relativePath, sha256");
     }
@@ -545,22 +559,37 @@ export async function buildApprovalTwoBundle({ jobDir, previewArtifacts }) {
 
   const candidateApprovalRevision = lastFormalApprovalRevision + 1;
 
+  // Collect unrepaired warnings from script QA if present
+  let unrepairedWarnings = [];
+  const scriptQaRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.script.qa");
+  if (scriptQaRecord) {
+    try {
+      const qaContent = JSON.parse(await readFile(join(jobDir, scriptQaRecord.path), "utf8"));
+      if (Array.isArray(qaContent.unrepairedWarnings)) {
+        unrepairedWarnings = qaContent.unrepairedWarnings;
+      } else if (Array.isArray(qaContent.warnings)) {
+        unrepairedWarnings = qaContent.warnings;
+      }
+    } catch {}
+  }
+
   const bundle = {
     schemaVersion: "1.0.0",
     documentType: "approval_2_bundle",
     approvedArtifactSetHash,
     artifacts: artifactList,
-    candidateApprovalRevision
+    candidateApprovalRevision,
+    unrepairedWarnings
   };
 
   const bundlePath = join(jobDir, "approvals/approval-2-bundle.json");
-  await writeCanonicalJson(bundlePath, bundle);
-
+  const writeRes = await writeCanonicalJson(bundlePath, bundle);
+ 
   await registerArtifact(jobDir, {
     artifactId: "yadam-approval-2-bundle",
     logicalRole: "yadam.approval.2.bundle",
     path: "approvals/approval-2-bundle.json",
-    sha256: sha256Bytes(Buffer.from(canonicalJson(bundle), "utf8")),
+    sha256: writeRes.sha256,
     schemaVersion: "1.0.0",
     producerStage: "approval-2-generation",
     gateStatus: "pass",

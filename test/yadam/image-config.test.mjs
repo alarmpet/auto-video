@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, cp, mkdir, readFile, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadImageStackLock, verifyLockedFile } from "../../scripts/lib/yadam/images/model-lock.mjs";
+import { loadImageStackLock, loadOllamaModelLock, verifyLockedFile } from "../../scripts/lib/yadam/images/model-lock.mjs";
 import { inspectHostInstallation, applyHostInstallation } from "../../scripts/lib/yadam/images/host-installer.mjs";
 
 test("yadam image lock pins immutable sources", async () => {
@@ -14,10 +14,19 @@ test("yadam image lock pins immutable sources", async () => {
   assert.equal(lock.models.clipVision.sha256, "6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030");
   assert.equal(lock.models.ipAdapter.sizeBytes, 847517512);
   assert.equal(lock.models.ipAdapter.sha256, "677ad8860204f7d0bfba12d29e6c31ded9beefdf3e4bbd102518357d31a292c1");
-  assert.equal(lock.ollamaVision.model, "gemma4:12b");
-  assert.equal(lock.ollamaVision.digest, "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c");
-  assert.equal(lock.ollamaVision.sizeBytes, 7556508396);
-  assert.equal(lock.ollamaVision.quantization, "Q4_K_M");
+  assert.equal(lock.ollamaModelLock, "config/model-locks/ollama-gemma4-12b.json");
+  const ollamaLock = await loadOllamaModelLock(process.cwd());
+  assert.deepEqual(lock.ollamaVision, {
+    model: ollamaLock.model,
+    digest: ollamaLock.digest,
+    sizeBytes: ollamaLock.sizeBytes,
+    quantization: ollamaLock.quantization,
+    capabilities: ["vision"]
+  });
+  assert.equal(ollamaLock.model, "gemma4:12b");
+  assert.equal(ollamaLock.digest, "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c");
+  assert.equal(ollamaLock.sizeBytes, 7556508396);
+  assert.equal(ollamaLock.quantization, "Q4_K_M");
   assert.match(lock.modelLockHash, /^[0-9a-f]{64}$/);
 });
 

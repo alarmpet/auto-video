@@ -102,6 +102,7 @@ export async function publishAudioNeedsReview({
     }
   }
 
+  let writeRes;
   if (isNew) {
     finalReport = {
       schemaVersion: "1.0.0",
@@ -122,7 +123,11 @@ export async function publishAudioNeedsReview({
     const schemaPath = join(jobDir, "schemas/yadam/audio-needs-review.schema.json");
     await validateSchema(schemaPath, finalReport);
 
-    await writeCanonicalJsonExclusive(absoluteReviewPath, finalReport);
+    writeRes = await writeCanonicalJsonExclusive(absoluteReviewPath, finalReport);
+  } else {
+    const { sha256Bytes: computeHash } = await import("../pipeline/canonical-json.mjs");
+    const fileBytes = await fsPromises.readFile(absoluteReviewPath);
+    writeRes = { sha256: computeHash(fileBytes) };
   }
 
   // Register
@@ -130,7 +135,7 @@ export async function publishAudioNeedsReview({
     artifactId: `yadam-audio-needs-review-${prefix12}`,
     logicalRole: "yadam.audio.needs_review",
     path: relativeReviewPath,
-    sha256: inputHash,
+    sha256: writeRes.sha256,
     schemaVersion: "1.0.0",
     producerStage: "audio-generation",
     gateStatus: "pass",

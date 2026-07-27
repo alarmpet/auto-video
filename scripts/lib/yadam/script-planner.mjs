@@ -1,11 +1,24 @@
 // scripts/lib/yadam/script-planner.mjs
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { loadJob } from "../pipeline/job-store.mjs";
 import { writeCanonicalJson } from "../pipeline/atomic-store.mjs";
 import { registerArtifact } from "../pipeline/artifact-store.mjs";
 import { transitionJob } from "../pipeline/state-machine.mjs";
 import { hashCanonical, sha256Bytes } from "../pipeline/canonical-json.mjs";
+import {
+  allocateEpisodeSlots,
+  isLongformMinutes,
+  isShortformMinutes,
+  loadArcStructure,
+  planningDurationWindow,
+  selectArcProfile
+} from "./arc-structure.mjs";
+import { openIndexAsync, queryMeasuredCpsMedian, upsertJob } from "../pipeline/index-store.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const workspaceRootDefault = join(__dirname, "../../..");
 
 function plannerError(code, message) {
   const error = new Error(message);
@@ -143,51 +156,61 @@ export function buildDurationPlan(targetMinutes, calibratedCharactersPerSecond =
   }, {});
 }
 
-export async function buildScriptPlan({ jobDir }) {
-  const context = await loadJob(jobDir);
-  const { request } = context;
-  const targetMinutes = validateTargetMinutes(request.targetMinutes);
+async function resolveCps(workspaceRoot, fallback = 4.2) {
+  try {
+    const { db, available } = await openIndexAsync({ workspaceRoot });
+    if (available && db) {
+      const median = queryMeasuredCpsMedian(db);
+      if (typeof median === "number" && median > 1 && median < 20) return median;
+    }
+  } catch {
+    /* soft */
+  }
+  return fallback;
+}
 
-  const bibleRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.story.bible");
-  if (!bibleRecord) throw plannerError("story_bible_missing", "Story bible is missing");
-
-  const outlineRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.outline");
-  if (!outlineRecord) throw plannerError("outline_missing", "Outline is missing");
-
-  const outlineBytes = await readFile(join(jobDir, outlineRecord.path));
-  const outline = JSON.parse(outlineBytes.toString("utf8"));
-
+function buildShortformSegments({ targetMinutes, outline, cps }) {
   const segmentCount = targetMinutes / 10;
   const beatWeights = [0.03, 0.04, 0.11, 0.04, 0.08, 0.03, 0.06, 0.18, 0.04, 0.12, 0.03, 0.04, 0.02, 0.13, 0.02];
   const beatPartitions = partitionBeatsContiguously(beatWeights, segmentCount);
-
-  const charAllocations = buildDurationPlan(targetMinutes);
+  const charAllocations = buildDurationPlan(targetMinutes, cps);
 
   const segments = [];
   for (let sIdx = 0; sIdx < segmentCount; sIdx++) {
     const segmentId = `segment-${String(sIdx + 1).padStart(2, "0")}`;
     const beatIndices = beatPartitions[sIdx];
     const beatsInSeg = beatIndices.map(idx => `beat-${String(idx + 1).padStart(2, "0")}`);
-    
-    // Calculate segment characters target
+
     let targetCharacters = 0;
-    if (sIdx === 0) {
-      targetCharacters += charAllocations.intro;
-    }
+    if (sIdx === 0) targetCharacters += charAllocations.intro;
     beatsInSeg.forEach(bId => {
       targetCharacters += charAllocations[bId];
     });
-    if (sIdx === segmentCount - 1) {
-      targetCharacters += charAllocations.ending;
-    }
+    if (sIdx === segmentCount - 1) targetCharacters += charAllocations.ending;
 
-    // Map obligations
     const obligations = {
-      twists: outline.twists.filter(t => beatsInSeg.includes(t.beatId) || (sIdx === 0 && t.beatId === "intro") || (sIdx === segmentCount - 1 && t.beatId === "ending")),
-      emotionPoints: outline.emotionPoints.filter(e => beatsInSeg.includes(e.beatId) || (sIdx === 0 && e.beatId === "intro") || (sIdx === segmentCount - 1 && e.beatId === "ending")),
-      themePlacements: outline.themePlacements.filter(tp => beatsInSeg.includes(tp.beatId) || (sIdx === 0 && tp.beatId === "intro") || (sIdx === segmentCount - 1 && tp.beatId === "ending")),
-      foreshadowing: outline.foreshadowing.filter(f => beatsInSeg.includes(f.plantBeatId) || beatsInSeg.includes(f.recoveryBeatId)),
-      finaleStages: outline.finaleStages.filter(fs => beatsInSeg.includes("beat-14")) // beat-14 is the finale beat
+      twists: outline.twists.filter(
+        t =>
+          beatsInSeg.includes(t.beatId) ||
+          (sIdx === 0 && t.beatId === "intro") ||
+          (sIdx === segmentCount - 1 && t.beatId === "ending")
+      ),
+      emotionPoints: outline.emotionPoints.filter(
+        e =>
+          beatsInSeg.includes(e.beatId) ||
+          (sIdx === 0 && e.beatId === "intro") ||
+          (sIdx === segmentCount - 1 && e.beatId === "ending")
+      ),
+      themePlacements: outline.themePlacements.filter(
+        tp =>
+          beatsInSeg.includes(tp.beatId) ||
+          (sIdx === 0 && tp.beatId === "intro") ||
+          (sIdx === segmentCount - 1 && tp.beatId === "ending")
+      ),
+      foreshadowing: outline.foreshadowing.filter(
+        f => beatsInSeg.includes(f.plantBeatId) || beatsInSeg.includes(f.recoveryBeatId)
+      ),
+      finaleStages: outline.finaleStages.filter(() => beatsInSeg.includes("beat-14"))
     };
 
     segments.push({
@@ -199,21 +222,142 @@ export async function buildScriptPlan({ jobDir }) {
     });
   }
 
+  return {
+    plannerMode: "beat-ratio-v1",
+    structureVersion: "beat-structure.v1",
+    segmentCount,
+    segments,
+    episodes: null
+  };
+}
+
+function buildLongformSegments({ targetMinutes, outline, cps, arcStructure }) {
+  const profile = selectArcProfile(arcStructure, targetMinutes);
+  if (profile.plannerMode !== "episode-slots-v2") {
+    // midform uses same episode allocator
+    if (profile.plannerMode === "beat-ratio-v1") {
+      return buildShortformSegments({ targetMinutes, outline, cps });
+    }
+  }
+
+  const allocation = allocateEpisodeSlots(profile, targetMinutes, cps);
+  const segments = allocation.episodes.map(ep => {
+    const segmentId = `segment-${String(ep.episodeNo).padStart(2, "0")}`;
+    const beatsInSeg = ep.arcBeatIds || [];
+    const obligations = {
+      twists: (outline.twists || []).filter(t => beatsInSeg.includes(t.beatId)),
+      emotionPoints: (outline.emotionPoints || []).filter(e => beatsInSeg.includes(e.beatId)),
+      themePlacements: (outline.themePlacements || []).filter(tp => beatsInSeg.includes(tp.beatId)),
+      foreshadowing: (outline.foreshadowing || []).filter(
+        f => beatsInSeg.includes(f.plantBeatId) || beatsInSeg.includes(f.recoveryBeatId)
+      ),
+      finaleStages: (outline.finaleStages || []).filter(() => beatsInSeg.includes("beat-14")),
+      // Longform: Pass-1 will fill these; slots reserved for gates
+      episodeStateChangeRequired: true,
+      episodeNo: ep.episodeNo,
+      arcSection: ep.arcSection
+    };
+
+    return {
+      segmentId,
+      chapterIndex: ep.episodeNo,
+      beats: beatsInSeg,
+      targetCharacters: ep.targetCharacters,
+      obligations,
+      // Extra fields used by longform tooling (segment-drafter ignores unknown keys if not spread)
+      episodeId: ep.episodeId,
+      arcSection: ep.arcSection,
+      targetMinutes: ep.targetMinutes
+    };
+  });
+
+  return {
+    plannerMode: "episode-slots-v2",
+    structureVersion: "arc-structure.v2",
+    arcProfileId: profile.id,
+    segmentCount: segments.length,
+    segments,
+    episodes: allocation.episodes,
+    lengthToleranceFraction: allocation.lengthToleranceFraction
+  };
+}
+
+export async function buildScriptPlan({ jobDir }) {
+  const context = await loadJob(jobDir);
+  const { request } = context;
+  const targetMinutes = validateTargetMinutes(request.targetMinutes);
+  const workspaceRoot = context.workspaceRoot || workspaceRootDefault;
+
+  const bibleRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.story.bible");
+  if (!bibleRecord) throw plannerError("story_bible_missing", "Story bible is missing");
+
+  const outlineRecord = context.manifest.artifacts.find(a => a.logicalRole === "yadam.outline");
+  if (!outlineRecord) throw plannerError("outline_missing", "Outline is missing");
+
+  const outlineBytes = await readFile(join(jobDir, outlineRecord.path));
+  const outline = JSON.parse(outlineBytes.toString("utf8"));
+
+  const cps = await resolveCps(workspaceRoot, 4.2);
+  let planned;
+
+  if (isShortformMinutes(targetMinutes) || (targetMinutes > 30 && targetMinutes < 80 && !isLongformMinutes(targetMinutes))) {
+    // 10–30: always shortform. 40–70: try arc midform if available else shortform-style segments
+    if (targetMinutes <= 30) {
+      planned = buildShortformSegments({ targetMinutes, outline, cps });
+    } else {
+      try {
+        const arcStructure = await loadArcStructure({ rootDir: workspaceRoot });
+        planned = buildLongformSegments({ targetMinutes, outline, cps, arcStructure });
+      } catch {
+        planned = buildShortformSegments({ targetMinutes, outline, cps });
+      }
+    }
+  } else if (isLongformMinutes(targetMinutes)) {
+    const arcStructure = await loadArcStructure({ rootDir: workspaceRoot });
+    planned = buildLongformSegments({ targetMinutes, outline, cps, arcStructure });
+  } else {
+    planned = buildShortformSegments({ targetMinutes, outline, cps });
+  }
+
+  const tol =
+    planned.lengthToleranceFraction ??
+    (isLongformMinutes(targetMinutes) ? 0.08 : 0.2);
+  const warningWindow = planningDurationWindow(targetMinutes, tol);
+
   const approval1Record = context.manifest.artifacts.find(a => a.logicalRole === "yadam.approval.1");
   const bibleBytes = await readFile(join(jobDir, bibleRecord.path));
   const bible = JSON.parse(bibleBytes.toString("utf8"));
 
   const scriptPlan = {
-    schemaVersion: "1.0.0",
+    schemaVersion: planned.plannerMode === "episode-slots-v2" ? "2.0.0" : "1.0.0",
     jobId: request.jobId,
     semanticContractHash: bible.semanticContractHash,
     storyBibleHash: bibleRecord.sha256,
     approvalOneRevision: bible.approvalOneRevision,
     approvalOneArtifactSetHash: bible.approvalOneArtifactSetHash,
-    calibratedCharactersPerSecond: 4.2,
-    planningDurationWarningSeconds: { minimum: 480, maximum: 720 },
-    acceptedPostTtsRangeSeconds: { minimum: targetMinutes * 48, maximum: targetMinutes * 72 },
-    segments
+    calibratedCharactersPerSecond: cps,
+    planningDurationWarningSeconds: warningWindow,
+    acceptedPostTtsRangeSeconds: {
+      minimum: Math.round(targetMinutes * 60 * (1 - tol)),
+      maximum: Math.round(targetMinutes * 60 * (1 + tol))
+    },
+    plannerMode: planned.plannerMode,
+    structureVersion: planned.structureVersion,
+    arcProfileId: planned.arcProfileId || null,
+    targetMinutes,
+    episodes: planned.episodes,
+    // Pass-1 outline required for longform before draft (orchestrator will enforce later)
+    requiresEpisodeOutline: planned.plannerMode === "episode-slots-v2",
+    segments: planned.segments.map(s => ({
+      segmentId: s.segmentId,
+      chapterIndex: s.chapterIndex,
+      beats: s.beats,
+      targetCharacters: s.targetCharacters,
+      obligations: s.obligations,
+      episodeId: s.episodeId,
+      arcSection: s.arcSection,
+      targetMinutes: s.targetMinutes
+    }))
   };
 
   const scriptPlanPath = join(jobDir, "planning/script-plan.json");
@@ -225,12 +369,12 @@ export async function buildScriptPlan({ jobDir }) {
     logicalRole: "yadam.script.plan",
     path: "planning/script-plan.json",
     sha256: scriptPlanHash,
-    schemaVersion: "1.0.0",
+    schemaVersion: scriptPlan.schemaVersion,
     producerStage: "script-planning",
     gateStatus: "pass",
     dependencyHashes: {
-      "storyBible": bibleRecord.sha256,
-      "outline": outlineRecord.sha256
+      storyBible: bibleRecord.sha256,
+      outline: outlineRecord.sha256
     }
   });
 
@@ -240,20 +384,44 @@ export async function buildScriptPlan({ jobDir }) {
     inputHash: hashCanonical({
       stage: "script_plan",
       requestHash: sha256Bytes(await readFile(join(jobDir, "request.json"))),
-      approvalRevisionHash: approval1Record?.sha256 || "0000000000000000000000000000000000000000000000000000000000000000",
+      approvalRevisionHash:
+        approval1Record?.sha256 || "0000000000000000000000000000000000000000000000000000000000000000",
       outlineHash: outlineRecord.sha256,
       storyBibleHash: bibleRecord.sha256,
       profileHash: context.state.profileHash || "0000000000000000000000000000000000000000000000000000000000000000",
-      plannerVersionHash: "0000000000000000000000000000000000000000000000000000000000000000"
+      plannerVersionHash: "arc-v2-2026-07-20",
+      plannerMode: planned.plannerMode
     }),
     outputHash: scriptPlanHash,
     artifactPaths: ["planning/script-plan.json"]
   });
 
+  // Soft ops index (file remains SSOT)
+  try {
+    const { db } = await openIndexAsync({ workspaceRoot });
+    upsertJob(db, {
+      job_id: request.jobId,
+      profile_id: request.profileId,
+      target_minutes: targetMinutes,
+      seed: request.seed != null ? String(request.seed) : null,
+      source_kind: request.source?.kind,
+      source_value: request.source?.value,
+      status: "running",
+      created_at: request.createdAt,
+      planned_seconds: targetMinutes * 60
+    });
+  } catch {
+    /* soft */
+  }
+
   return {
     status: "ready",
     relativePath: "planning/script-plan.json",
     sha256: scriptPlanHash,
-    segmentCount
+    segmentCount: planned.segmentCount,
+    plannerMode: planned.plannerMode,
+    episodeCount: planned.episodes?.length || null
   };
 }
+
+export { planningDurationWindow };

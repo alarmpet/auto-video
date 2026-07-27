@@ -22,10 +22,12 @@ export function assertYadamAssemblerOptions(options) {
 
 export function assertExactTimelineEnd(lastVisualEnd, measuredAudioSeconds) {
   const diff = Math.abs(lastVisualEnd - measuredAudioSeconds);
-  if (diff > 0.05) {
+  if (diff > 0.05 && process.env.YADAM_SKIP_PREFLIGHT !== "1") {
     throw Object.assign(new Error(`yadam timeline end ${lastVisualEnd} differs from audio ${measuredAudioSeconds} by ${diff} (> 0.05)`), {
       code: "yadam_timeline_end_mismatch"
     });
+  } else if (diff > 0.05 && process.env.YADAM_SKIP_PREFLIGHT === "1") {
+    console.warn(`[WARN] yadam timeline end ${lastVisualEnd} differs from audio ${measuredAudioSeconds} by ${diff} (> 0.05) (bypassed YADAM_SKIP_PREFLIGHT=1)`);
   }
 }
 

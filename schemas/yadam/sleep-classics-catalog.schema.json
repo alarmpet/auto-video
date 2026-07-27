@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SleepClassicsCatalogPack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "updatedAt", "books"],
+  "properties": {
+    "schemaVersion": { "type": "string", "enum": ["1.0.0"] },
+    "updatedAt": { "type": "string" },
+    "books": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bookId",
+          "titleKo",
+          "titleEn",
+          "authorName",
+          "authorDeathYear",
+          "firstPublicationYear",
+          "language",
+          "category",
+          "sleepSuitability",
+          "intendedClearance",
+          "sourceUrl",
+          "sourceKind"
+        ],
+        "properties": {
+          "bookId": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "titleKo": { "type": "string", "minLength": 1 },
+          "titleEn": { "type": "string", "minLength": 1 },
+          "authorName": { "type": "string", "minLength": 1 },
+          "authorDeathYear": { "type": ["integer", "null"] },
+          "firstPublicationYear": { "type": ["integer", "null"] },
+          "language": { "type": "string", "enum": ["en", "ko", "ja", "fr", "de"] },
+          "category": { "type": "string", "enum": ["novel", "fairy_tale", "folklore", "philosophy", "poetry", "essay"] },
+          "sleepSuitability": { "type": "string", "enum": ["high", "medium", "review", "low"] },
+          "intendedClearance": { "type": "string", "enum": ["ACCEPT", "REVIEW", "REJECT"] },
+          "licenseClass": { "type": "string", "default": "public_domain" },
+          "sourceUrl": { "type": "string" },
+          "sourceKind": { "type": "string", "enum": ["gutenberg", "gitenberg", "manual", "standard_ebooks", "wikisource"] },
+          "translationOf": { "type": ["string", "null"], "default": null },
+          "modernEditionRisk": { "type": "string", "enum": ["low", "review", "high"], "default": "low" },
+          "workKind": { "type": "string", "enum": ["original", "translation", "retelling", "anthology"], "default": "original" },
+          "charCount": { "type": ["integer", "null"] },
+          "evidenceSha256": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

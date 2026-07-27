@@ -3,7 +3,7 @@
   "$id": "https://auto-video/schemas/yadam/qa-report.schema.json/v1",
   "type": "object",
   "properties": {
-    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "schemaVersion": { "type": "string", "enum": ["1.0.0", "1.1.0"] },
     "jobId": { "type": "string" },
     "stageId": { "type": "string" },
     "inputHash": { "type": "string" },
@@ -15,7 +15,7 @@
         "properties": {
           "name": { "type": "string" },
           "passed": { "type": "boolean" },
-          "violations": { "type": "array", "items": { "type": "string" } }
+          "violations": { "type": "array" }
         },
         "required": ["name", "passed", "violations"],
         "additionalProperties": false
@@ -23,5 +23,49 @@
     }
   },
   "required": ["schemaVersion", "jobId", "stageId", "inputHash", "gateStatus", "checks"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "schemaVersion": { "const": "1.0.0" } } },
+      "then": {
+        "properties": {
+          "checks": {
+            "items": {
+              "properties": {
+                "violations": { "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "schemaVersion": { "const": "1.1.0" } } },
+      "then": {
+        "properties": {
+          "checks": {
+            "items": {
+              "properties": {
+                "violations": {
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "checkId": { "type": "string" },
+                      "segmentId": { "type": ["string", "null"] },
+                      "sceneId": { "type": ["string", "null"] },
+                      "sentenceIndex": { "type": ["integer", "null"], "minimum": 0 },
+                      "severity": { "type": "string", "enum": ["warning", "error"] },
+                      "message": { "type": "string" }
+                    },
+                    "required": ["checkId", "segmentId", "sceneId", "sentenceIndex", "severity", "message"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

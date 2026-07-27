@@ -22,7 +22,8 @@
           "description": { "type": "string" },
           "requiresSurname": { "type": "boolean" },
           "surnameId": { "type": ["string", "null"] },
-          "givenNameId": { "type": "string" }
+          "givenNameId": { "type": "string" },
+          "englishName": { "type": "string" }
         },
         "required": ["characterId", "name", "classId", "gender", "prominence", "description", "requiresSurname", "surnameId", "givenNameId"],
         "additionalProperties": false

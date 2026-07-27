@@ -1,64 +1,214 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://auto-video.local/schemas/yadam/image-asset-manifest.schema.json",
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["schemaVersion", "jobId", "approvalRevisionPath", "approvedArtifactSetHash", "referenceSetPath", "referenceSetHash", "renderPlanPath", "renderPlanHash", "assets"],
-  "properties": {
-    "schemaVersion": { "const": "1.0.0" },
-    "jobId": { "type": "string" },
-    "approvalRevisionPath": { "type": "string", "pattern": "^approvals/approval-2-r[0-9]{3}\\.json$" },
-    "approvedArtifactSetHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "referenceSetPath": { "type": "string", "pattern": "^assets/character-references/reference-set-r[0-9]{3}\\.json$" },
-    "referenceSetHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "renderPlanPath": { "const": "render-plan.json" },
-    "renderPlanHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "assets": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "assetId",
-          "visualSlotId",
-          "purpose",
-          "path",
-          "sha256",
-          "width",
-          "height",
-          "compiledRequestPath",
-          "compiledRequestHash",
-          "workflowPath",
-          "workflowHash",
-          "checkpointHash",
-          "referenceSetHash",
-          "seed",
-          "generationAttempt",
-          "repairAttemptUsed",
-          "qaPath",
-          "qaHash",
-          "qaStatus"
-        ],
-        "properties": {
-          "assetId": { "type": "string" },
-          "visualSlotId": { "type": "string" },
-          "purpose": { "enum": ["intro", "scene", "thumbnail-background"] },
-          "path": { "type": "string" },
-          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "width": { "type": "integer" },
-          "height": { "type": "integer" },
-          "compiledRequestPath": { "type": "string" },
-          "compiledRequestHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "workflowPath": { "type": "string" },
-          "workflowHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "checkpointHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "referenceSetHash": { "type": ["string", "null"] },
-          "seed": { "type": "integer" },
-          "generationAttempt": { "type": "integer", "minimum": 1 },
-          "repairAttemptUsed": { "type": "boolean" },
-          "qaPath": { "type": "string" },
-          "qaHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "qaStatus": { "const": "pass" }
+  "title": "yadam image asset manifest",
+  "description": "1.0.0 = Comfy-only legacy. 1.1.0 = provider-aware (comfyui | google-flow | mock). Dummy Comfy hashes for Flow are forbidden by construction.",
+  "oneOf": [
+    { "$ref": "#/$defs/manifestV1_0" },
+    { "$ref": "#/$defs/manifestV1_1Comfy" },
+    { "$ref": "#/$defs/manifestV1_1WebUi" }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "assetComfy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetId",
+        "visualSlotId",
+        "purpose",
+        "path",
+        "sha256",
+        "width",
+        "height",
+        "compiledRequestPath",
+        "compiledRequestHash",
+        "workflowPath",
+        "workflowHash",
+        "checkpointHash",
+        "referenceSetHash",
+        "seed",
+        "generationAttempt",
+        "repairAttemptUsed",
+        "qaPath",
+        "qaHash",
+        "qaStatus"
+      ],
+      "properties": {
+        "assetId": { "type": "string" },
+        "visualSlotId": { "type": "string" },
+        "purpose": { "enum": ["intro", "scene", "thumbnail-background"] },
+        "path": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "compiledRequestPath": { "type": "string" },
+        "compiledRequestHash": { "$ref": "#/$defs/sha256" },
+        "workflowPath": { "type": "string" },
+        "workflowHash": { "$ref": "#/$defs/sha256" },
+        "checkpointHash": { "$ref": "#/$defs/sha256" },
+        "referenceSetHash": { "type": ["string", "null"] },
+        "seed": { "type": "integer" },
+        "generationAttempt": { "type": "integer", "minimum": 1 },
+        "repairAttemptUsed": { "type": "boolean" },
+        "qaPath": { "type": "string" },
+        "qaHash": { "$ref": "#/$defs/sha256" },
+        "qaStatus": { "const": "pass" }
+      }
+    },
+    "assetWebUi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetId",
+        "visualSlotId",
+        "purpose",
+        "path",
+        "sha256",
+        "width",
+        "height",
+        "compiledRequestPath",
+        "compiledRequestHash",
+        "referenceSetHash",
+        "generationAttempt",
+        "repairAttemptUsed",
+        "qaPath",
+        "qaHash",
+        "qaStatus",
+        "providerEvidencePath",
+        "providerEvidenceHash"
+      ],
+      "properties": {
+        "assetId": { "type": "string" },
+        "visualSlotId": { "type": "string" },
+        "purpose": { "enum": ["intro", "scene", "thumbnail-background"] },
+        "path": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "compiledRequestPath": { "type": "string" },
+        "compiledRequestHash": { "$ref": "#/$defs/sha256" },
+        "referenceSetHash": { "type": ["string", "null"] },
+        "generationAttempt": { "type": "integer", "minimum": 1 },
+        "repairAttemptUsed": { "type": "boolean" },
+        "qaPath": { "type": "string" },
+        "qaHash": { "$ref": "#/$defs/sha256" },
+        "qaStatus": { "const": "pass" },
+        "providerEvidencePath": { "type": "string" },
+        "providerEvidenceHash": { "$ref": "#/$defs/sha256" },
+        "flowAccountSlotId": { "type": "string" },
+        "promptSafetyTier": {
+          "type": "string",
+          "enum": ["raw", "style-autofix", "policy", "compact-safe", "ultra-safe"]
+        }
+      }
+    },
+    "manifestV1_0": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "jobId",
+        "approvalRevisionPath",
+        "approvedArtifactSetHash",
+        "referenceSetPath",
+        "referenceSetHash",
+        "renderPlanPath",
+        "renderPlanHash",
+        "assets"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.0.0" },
+        "jobId": { "type": "string" },
+        "approvalRevisionPath": {
+          "type": "string",
+          "pattern": "^approvals/approval-2-r[0-9]{3}\\.json$"
+        },
+        "approvedArtifactSetHash": { "$ref": "#/$defs/sha256" },
+        "referenceSetPath": {
+          "type": "string",
+          "pattern": "^assets/character-references/reference-set-r[0-9]{3}\\.json$"
+        },
+        "referenceSetHash": { "$ref": "#/$defs/sha256" },
+        "renderPlanPath": { "const": "render-plan.json" },
+        "renderPlanHash": { "$ref": "#/$defs/sha256" },
+        "assets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetComfy" }
+        }
+      }
+    },
+    "manifestV1_1Comfy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "provider",
+        "jobId",
+        "approvalRevisionPath",
+        "approvedArtifactSetHash",
+        "referenceSetPath",
+        "referenceSetHash",
+        "renderPlanPath",
+        "renderPlanHash",
+        "assets"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.1.0" },
+        "provider": { "const": "comfyui" },
+        "jobId": { "type": "string" },
+        "approvalRevisionPath": {
+          "type": "string",
+          "pattern": "^approvals/approval-2-r[0-9]{3}\\.json$"
+        },
+        "approvedArtifactSetHash": { "$ref": "#/$defs/sha256" },
+        "referenceSetPath": {
+          "type": "string",
+          "pattern": "^assets/character-references/reference-set-r[0-9]{3}\\.json$"
+        },
+        "referenceSetHash": { "$ref": "#/$defs/sha256" },
+        "renderPlanPath": { "const": "render-plan.json" },
+        "renderPlanHash": { "$ref": "#/$defs/sha256" },
+        "assets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetComfy" }
+        }
+      }
+    },
+    "manifestV1_1WebUi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "provider",
+        "jobId",
+        "approvalRevisionPath",
+        "approvedArtifactSetHash",
+        "referenceSetPath",
+        "referenceSetHash",
+        "renderPlanPath",
+        "renderPlanHash",
+        "assets"
+      ],
+      "properties": {
+        "schemaVersion": { "const": "1.1.0" },
+        "provider": { "enum": ["google-flow", "mock"] },
+        "jobId": { "type": "string" },
+        "approvalRevisionPath": {
+          "type": "string",
+          "pattern": "^approvals/approval-2-r[0-9]{3}\\.json$"
+        },
+        "approvedArtifactSetHash": { "$ref": "#/$defs/sha256" },
+        "referenceSetPath": {
+          "type": "string",
+          "pattern": "^assets/character-references/reference-set-r[0-9]{3}\\.json$"
+        },
+        "referenceSetHash": { "$ref": "#/$defs/sha256" },
+        "renderPlanPath": { "const": "render-plan.json" },
+        "renderPlanHash": { "$ref": "#/$defs/sha256" },
+        "assets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/assetWebUi" }
         }
       }
     }

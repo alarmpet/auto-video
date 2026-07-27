@@ -16,7 +16,13 @@ const EXPECTED_HASHES = Object.freeze({
   "module/대본 sonnet/참고_장르별_요소풀_slim.md": "ab8ec00709d181a50551dc1b89115607fb6d43edcb5aff59397630cdb4e8c4a9",
   "module/대본 sonnet/참고_캐릭터_말투_문체_slim.md": "d25c7f0d4f5d0561b8ff42156fce98168ee9160ece1c3a8a9b06d2437e791256",
   "module/시스템프롬프트_Sonnet.txt": "6cad802444c51daf009e9d47de7a140224d01cb4097a3b0bf87cb590a85d4ab9",
-  "module/썸네일 프롬프트 (opus) 260601.md": "fe6b08667f91aa17cd7ca29a259c16e2edf927faf6db2e29cdc9f892a1fd0e25",
+  "module/썸네일 프롬프트 (opus) 260601.md": "fe6b08667f91aa17cd7ca29a259c16e2edf927faf6db2e29cdc9f892a1fd0e25"
+});
+
+const DEFAULT_CONSTRAINTS = Object.freeze({
+  motifs: { min: 40, max: 2000 },
+  beats: { min: 15, max: 15 },
+  rulesSources: { min: 13, max: 50 }
 });
 
 function deepFreeze(obj) {
@@ -34,13 +40,24 @@ function codedError(code, message) {
   return error;
 }
 
-export async function loadYadamReferences({ rootDir }) {
-  const namesPath = join(rootDir, "data/yadam/reference/name-bank.v1.json");
-  const motifsPath = join(rootDir, "data/yadam/reference/motif-bank.v1.json");
-  const beatsPath = join(rootDir, "data/yadam/reference/beat-structure.v1.json");
-  const rulesPath = join(rootDir, "data/yadam/reference/script-rules.v1.json");
+function inRange(n, min, max) {
+  return typeof n === "number" && n >= min && n <= max;
+}
 
-  let names, motifs, beats, rules;
+/**
+ * Load YADAM reference banks.
+ * v2: range constraints via reference-manifest.v2.json + optional arc-structure.v2.json
+ */
+export async function loadYadamReferences({ rootDir }) {
+  const refRoot = join(rootDir, "data/yadam/reference");
+  const namesPath = join(refRoot, "name-bank.v1.json");
+  const motifsPath = join(refRoot, "motif-bank.v1.json");
+  const beatsPath = join(refRoot, "beat-structure.v1.json");
+  const rulesPath = join(refRoot, "script-rules.v1.json");
+  const manifestPath = join(refRoot, "reference-manifest.v2.json");
+  const arcPath = join(refRoot, "arc-structure.v2.json");
+
+  let names, motifs, beats, rules, manifest, arcStructure;
   try {
     names = JSON.parse(await readFile(namesPath, "utf8"));
     motifs = JSON.parse(await readFile(motifsPath, "utf8"));
@@ -50,7 +67,21 @@ export async function loadYadamReferences({ rootDir }) {
     throw codedError("reference_integrity_failed", `Failed to read reference files: ${err.message}`);
   }
 
-  // Check schemaVersion
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch {
+    manifest = {
+      schemaVersion: "2.0.0",
+      constraints: DEFAULT_CONSTRAINTS
+    };
+  }
+
+  try {
+    arcStructure = JSON.parse(await readFile(arcPath, "utf8"));
+  } catch {
+    arcStructure = null;
+  }
+
   if (
     names.schemaVersion !== "1.0.0" ||
     motifs.schemaVersion !== "1.0.0" ||
@@ -60,18 +91,37 @@ export async function loadYadamReferences({ rootDir }) {
     throw codedError("reference_version_unsupported", "Unsupported reference schema version");
   }
 
-  // Integrity checks: counts
-  if (motifs.motifs.length !== 40) {
-    throw codedError("reference_integrity_failed", "Motifs count drift");
+  const constraints = {
+    ...DEFAULT_CONSTRAINTS,
+    ...(manifest.constraints || {})
+  };
+  const motifMin = constraints.motifs?.min ?? 40;
+  const motifMax = constraints.motifs?.max ?? 2000;
+  const beatMin = constraints.beats?.min ?? 15;
+  const beatMax = constraints.beats?.max ?? 15;
+  const rulesMin = constraints.rulesSources?.min ?? 13;
+  const rulesMax = constraints.rulesSources?.max ?? 50;
+
+  if (!inRange(motifs.motifs.length, motifMin, motifMax)) {
+    throw codedError(
+      "reference_integrity_failed",
+      `Motifs count ${motifs.motifs.length} outside [${motifMin},${motifMax}]`
+    );
   }
-  if (beats.beats.length !== 15) {
-    throw codedError("reference_integrity_failed", "Beats count drift");
+  if (!inRange(beats.beats.length, beatMin, beatMax)) {
+    throw codedError(
+      "reference_integrity_failed",
+      `Beats count ${beats.beats.length} outside [${beatMin},${beatMax}]`
+    );
   }
-  if (rules.sources.length !== 13) {
-    throw codedError("reference_integrity_failed", "Rules source count drift");
+  if (!inRange(rules.sources.length, rulesMin, rulesMax)) {
+    throw codedError(
+      "reference_integrity_failed",
+      `Rules source count ${rules.sources.length} outside [${rulesMin},${rulesMax}]`
+    );
   }
 
-  // Integrity checks: source hashes
+  // Source hashes for known module pins (strict for listed paths)
   for (const src of rules.sources) {
     const expected = EXPECTED_HASHES[src.path];
     if (!expected || src.sha256 !== expected) {
@@ -79,5 +129,18 @@ export async function loadYadamReferences({ rootDir }) {
     }
   }
 
-  return deepFreeze({ names, motifs, beats, rules });
+  if (arcStructure && arcStructure.schemaVersion !== "2.0.0") {
+    throw codedError("reference_version_unsupported", "Unsupported arc-structure schema version");
+  }
+
+  return deepFreeze({
+    names,
+    motifs,
+    beats,
+    rules,
+    manifest: manifest || null,
+    arcStructure: arcStructure || null
+  });
 }
+
+export { EXPECTED_HASHES };

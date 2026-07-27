@@ -10,6 +10,7 @@
     "revision": { "type": "integer", "minimum": 1 },
     "createdAt": { "type": "string" },
     "semanticHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "identityDistinctnessReportHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "references": {
       "type": "array",
       "items": {

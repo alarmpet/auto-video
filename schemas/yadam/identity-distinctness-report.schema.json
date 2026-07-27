@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://auto-video/schemas/yadam/identity-distinctness-report.schema.json/v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "type": "string", "const": "1.0.0" },
+    "status": { "type": "string", "enum": ["pass", "needs_review"] },
+    "flaggedPairs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "charA": { "type": "string" },
+          "charB": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["charA", "charB", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "charactersToRegen": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "required": ["schemaVersion", "status", "flaggedPairs", "charactersToRegen"],
+  "additionalProperties": false
+}

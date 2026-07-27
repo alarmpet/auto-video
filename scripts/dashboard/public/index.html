@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>auto-video dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>auto-video</h1>
+      <p class="muted">로컬 오퍼레이터 대시보드 · 127.0.0.1 only</p>
+    </div>
+    <div class="top-actions">
+      <button id="btnRefresh" type="button">새로고침</button>
+      <button id="btnPreflight" type="button" class="secondary">Preflight</button>
+      <button id="btnSmokeDry" type="button" class="secondary">CapCut smoke</button>
+      <button id="btnSmokeLive" type="button" class="secondary">CapCut live draft</button>
+      <button id="btnFullSmoke" type="button" class="secondary">Full mock smoke</button>
+      <button id="btnOpenCapCut" type="button" class="secondary">CapCut 실행</button>
+    </div>
+  </header>
+
+  <section class="status-bar" id="statusBar">로딩 중…</section>
+
+  <!-- ==== Sleep Classics 운영 콘솔 ==== -->
+  <section class="panel sc-panel" id="scPanel" style="margin:12px;padding:16px;border:1px solid #2a3550;border-radius:10px;">
+    <div class="panel-head" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+      <h2 style="margin:0;">🌙 Sleep Classics 콘솔</h2>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;">
+        <span class="muted">엔진</span>
+        <select id="scEngine" style="padding:4px 8px;"></select>
+        <label class="muted"><input type="radio" name="scScope" value="global" checked /> 전역</label>
+        <label class="muted"><input type="radio" name="scScope" value="session" /> 세션</label>
+        <span id="scEngineBadges" class="muted" style="font-size:12px;"></span>
+      </div>
+    </div>
+
+    <!-- 진행 단계 체크리스트: 선택된 도서/분량/파트의 실제 산출물 상태 -->
+    <div id="scSteps" class="sc-steps">
+      <div class="sc-step" data-step="script"><span class="mark">⬜</span><b>① 대본</b><span class="detail muted">—</span></div>
+      <div class="sc-step" data-step="audio"><span class="mark">⬜</span><b>② 음성</b><span class="detail muted">—</span></div>
+      <div class="sc-step" data-step="assemble"><span class="mark">⬜</span><b>③ 조립</b><span class="detail muted">—</span></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
+      <!-- 1) 도서 추천 -->
+      <div class="card">
+        <h3>① 📚 도서 추천</h3>
+        <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+          <select id="scRecLimitSelect" style="padding:3px 6px;font-size:12px;" title="한 페이지에 표시할 도서 수">
+            <option value="5">5권</option>
+            <option value="10" selected>10권</option>
+            <option value="20">20권</option>
+          </select>
+          <select id="scCategorySelect" style="padding:3px 6px;font-size:12px;flex:1;">
+            <option value="all">전체 (All)</option>
+            <option value="novel">고전 소설 (Novel)</option>
+            <option value="fairy_tale">동화 (Fairy Tale)</option>
+            <option value="folklore">민담/설화 (Folklore)</option>
+            <option value="philosophy">철학 (Philosophy)</option>
+            <option value="essay">수필/기타 (Essay)</option>
+          </select>
+          <input id="scSearchInput" placeholder="제목/저자 검색…" style="padding:3px 6px;font-size:12px;flex:1;" />
+          <button type="button" id="scBtnRecommend" class="secondary" style="padding:3px 8px;">검색</button>
+        </div>
+        <div id="scBookList" style="margin-top:4px;max-height:340px;overflow:auto;"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding-top:4px;border-top:1px solid #223;">
+          <button type="button" id="scPrevBtn" class="secondary" style="padding:2px 8px;font-size:11px;" disabled>◀ 이전</button>
+          <span id="scPageInfo" class="muted" style="font-size:11px;">0 / 0 페이지</span>
+          <button type="button" id="scNextBtn" class="secondary" style="padding:2px 8px;font-size:11px;" disabled>다음 ▶</button>
+        </div>
+      </div>
+
+      <!-- 2) 대본 생성 -->
+      <div class="card">
+        <h3>② 📜 대본 생성</h3>
+        <div class="gate-form" style="display:grid;gap:6px;">
+          <label>도서 ID <input id="scBook" placeholder="gutenberg-1342" /></label>
+          <div style="display:flex;gap:6px;">
+            <label style="flex:1;">분량(분·60~360) <input id="scMinutes" type="number" min="60" max="360" step="10" value="120" title="하룻밤 한 번에 듣기: 기본 120분 (CTR 골든 60~180분, 최대 360분 완결)" /></label>
+            <label style="flex:1;">Part <span id="scPartHint" class="muted" style="font-size:10px;">단일 완결</span>
+              <input id="scPart" type="number" min="1" value="1" title="목표 분량보다 긴 책은 여러 파트로 나뉩니다. 실행 1회당 여기서 고른 파트 1개만 생성됩니다." /></label>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <label style="flex:1;">저자사망 <input id="scAuthorDeath" placeholder="1817" /></label>
+            <label style="flex:1;">초판 <input id="scFirstPub" placeholder="1813" /></label>
+          </div>
+          <label>성우 모드
+            <select id="scVoiceMode">
+              <option value="auto" selected>🤖 자동 추천 (대사 8%↑ 다중 성우)</option>
+              <option value="single">🎙️ 단일 내레이터 (1인 낭독)</option>
+              <option value="multi">🎭 다중 성우 (화자분리 성우극)</option>
+            </select>
+          </label>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="scBtnEstimate" class="secondary" title="PD 판정 + 결정적 챕터 분할만 실행합니다. LLM 호출 0회, 비용 0.">🧮 사전 견적 (무료)</button>
+            <button type="button" id="scBtnScript" style="flex:1;">📜 대본 생성 실행</button>
+            <button type="button" id="scBtnViewScript" class="secondary">👁 대본 보기</button>
+          </div>
+          <div id="scEstimateBox" class="muted" style="display:none;font-size:11px;padding:6px;border:1px dashed #30363d;border-radius:6px;"></div>
+        </div>
+      </div>
+
+      <!-- 3) 음성 생성 & 성우 선택 -->
+      <div class="card">
+        <h3>③ 🔊 음성 생성 & 성우 선택</h3>
+        <div class="row-actions">
+          <button type="button" id="scBtnTtsServer" class="secondary">▶ Supertonic 기동</button>
+          <button type="button" id="scBtnTts" class="secondary">🔊 음성 합성</button>
+          <button type="button" id="scBtnPreview" class="secondary" title="첫 90초만 즉석 렌더링해서 성우/속도를 확인합니다.">🎧 90초 미리듣기</button>
+        </div>
+        <p class="muted" style="font-size:12px;">
+          서버가 꺼져 있으면 먼저 기동 (모델을 한 번만 로드해 합성이 빨라집니다). 토큰 0 (로컬 TTS).
+          <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;" title="기본값은 재개입니다: 대본과 성우가 그대로인 씬은 기존 음성을 재사용합니다.">
+            <input type="checkbox" id="scTtsForce" /> 전체 재합성
+          </label>
+        </p>
+        <div style="margin-top:8px;padding-top:6px;border-top:1px solid #223;">
+          <span class="muted" style="font-size:11px;">현재 선택 성우: <strong id="scCurrentVoiceBadge" style="color:#58a6ff;">M1</strong></span>
+        </div>
+        <div id="scAudioPreview" style="margin-top:8px;padding-top:6px;border-top:1px solid #223;display:none;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" id="scAudioPlayPause" class="secondary" style="font-size:11px;padding:2px 8px;">▶ 이어듣기</button>
+            <span id="scAudioNowPlaying" class="muted" style="font-size:11px;"></span>
+          </div>
+          <audio id="scAudioPlayer" style="width:100%;margin-top:6px;" controls></audio>
+        </div>
+      </div>
+
+      <!-- 4/5) 챕터 이미지 & 조립 -->
+      <div class="card">
+        <h3>④⑤ 🖼 챕터 이미지 / 🎬 조립</h3>
+        <div class="row-actions">
+          <button type="button" id="scBtnImagePrompts" class="secondary" title="대본 맥락을 로컬 gemma4:12b로 영어 이미지 프롬프트로 변환합니다. 외부 토큰 0.">✍ 프롬프트 생성 (로컬·무료)</button>
+          <button type="button" id="scBtnImageGenerate" class="secondary" title="이미지가 없는 슬롯만 Google Flow로 생성합니다.">🖼 Flow 이미지 생성</button>
+          <button type="button" id="scBtnAssemble" class="secondary">🎬 영상 조립</button>
+        </div>
+        <p class="muted" style="font-size:12px;">
+          프롬프트는 로컬 모델(토큰 0), 이미지는 Flow 계정 페이싱을 따릅니다. 조립은 ffmpeg (토큰 0).
+          <button type="button" id="scBtnAmbient" class="secondary" style="padding:1px 6px;font-size:10px;">고정 앰비언트 프롬프트</button>
+        </p>
+        <div id="scImageStatus" class="muted" style="font-size:11px;margin-top:6px;"></div>
+        <div id="scImageGrid" class="sc-image-grid"></div>
+      </div>
+    </div>
+
+    <!-- 6) 🚀 YouTube SEO & 마케팅 메타데이터 패널 -->
+    <div class="card wide" style="margin-top:12px;border:1px solid #388bfd;background:rgba(56,139,253,0.05);">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h3 style="margin:0;color:#58a6ff;">🚀 YouTube SEO & 마케팅 메타데이터 (제목, 설명, 썸네일, 태그, 해시태그)</h3>
+        <button type="button" id="scBtnSeo" style="padding:6px 14px;font-weight:bold;background:#238636;color:#fff;border:none;border-radius:6px;cursor:pointer;">
+          🚀 YouTube SEO 메타데이터 생성
+        </button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:4px 0 0 0;">
+        도서 선택 후 1-클릭으로 고CTR 제목 3종, 영상 설명란, 썸네일 카피, 유튜브 태그, 해시태그, PD 저작권 고지를 자동 조립합니다.
+      </p>
+
+      <!-- 📋 SEO 결과 패널 (기본 숨김) -->
+      <div id="scSeoPanel" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);">
+        <!-- 제목 3종 -->
+        <div style="margin-bottom:12px;">
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#e3b341;">📌 CTR 최적화 유튜브 제목 추천 (3종 팩)</h4>
+          <div id="scSeoTitles" style="display:grid;gap:6px;"></div>
+        </div>
+
+        <!-- 영상 설명란 -->
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+            <h4 style="margin:0;font-size:13px;color:#e3b341;">📝 영상 설명란 (Description + PD 저작권 고지)</h4>
+            <button type="button" id="scCopyDescBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 설명란 전체 복사</button>
+          </div>
+          <textarea id="scSeoDesc" rows="8" readonly style="width:100%;font-family:monospace;font-size:12px;background:#0d1117;color:#c9d1d9;padding:8px;border:1px solid #30363d;border-radius:6px;box-sizing:border-box;"></textarea>
+        </div>
+
+        <!-- 썸네일 카피 -->
+        <div style="margin-bottom:12px;">
+          <h4 style="margin:0 0 6px 0;font-size:13px;color:#e3b341;">🖼️ 썸네일 헤드라인 카피 추천</h4>
+          <div id="scSeoThumbnails" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;"></div>
+        </div>
+
+        <!-- 태그 및 해시태그 -->
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <h4 style="margin:0;font-size:13px;color:#e3b341;">🏷️ 유튜브 태그 (500자 쉼표 구분)</h4>
+              <button type="button" id="scCopyTagsBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 태그 복사</button>
+            </div>
+            <input id="scSeoTags" readonly style="width:100%;font-size:12px;background:#0d1117;color:#c9d1d9;padding:6px;border:1px solid #30363d;border-radius:4px;box-sizing:border-box;" />
+          </div>
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <h4 style="margin:0;font-size:13px;color:#e3b341;">#️⃣ 상단 해시태그</h4>
+              <button type="button" id="scCopyHashtagsBtn" class="secondary" style="padding:2px 8px;font-size:11px;">📋 해시태그 복사</button>
+            </div>
+            <input id="scSeoHashtags" readonly style="width:100%;font-size:12px;background:#0d1117;color:#c9d1d9;padding:6px;border:1px solid #30363d;border-radius:4px;box-sizing:border-box;" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 🎤 성우 오디션 패널 (14보이스 + 내 목소리 10초 샘플 청취 및 선택) -->
+    <details class="card wide" id="scVoiceDetails" style="margin-top:12px;">
+      <summary style="cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none;">
+        <h3 style="margin:0;display:inline;">🎤 성우 선택 (현재: <span id="scVoiceSummaryBadge" style="color:#58a6ff;">M1</span>)</h3>
+        <span class="muted" style="font-size:11px;margin-left:auto;">수면 프리셋 (속도 0.9 · 8-Step) 샘플 · 클릭해 펼치기</span>
+      </summary>
+
+      <!-- 🎙️ 사용자 커스텀 성우 (My Voice) -->
+      <div id="scCustomVoiceBox" style="margin-top:10px;padding:8px;background:rgba(56,139,253,0.1);border:1px solid #1f6beb;border-radius:6px;display:none;">
+        <h4 style="margin:0 0 6px 0;font-size:13px;color:#58a6ff;">🎙️ 내 목소리 낭독 성우 (User Voice)</h4>
+        <div id="scCustomVoiceList" style="display:grid;gap:6px;"></div>
+      </div>
+
+      <div style="margin-top:10px;">
+        <h4 style="margin:0 0 4px 0;font-size:12px;color:#58a6ff;">남성 성우 7선 (Male)</h4>
+        <div id="scMaleVoiceList" class="voice-chip-row"></div>
+      </div>
+      <div style="margin-top:10px;">
+        <h4 style="margin:0 0 4px 0;font-size:12px;color:#f778ba;">여성 성우 7선 (Female)</h4>
+        <div id="scFemaleVoiceList" class="voice-chip-row"></div>
+      </div>
+
+      <div id="scSelectedVoiceDetail" class="voice-detail-card"></div>
+    </details>
+
+    <div class="card wide" style="margin-top:12px;">
+      <h3>진행 로그 <span id="scTaskStatus" class="badge"></span></h3>
+      <div id="scProgressBox" style="display:none;margin-bottom:8px;">
+        <div class="sc-progress"><div class="sc-progress-fill" id="scProgressFill"></div></div>
+        <span id="scProgressLabel" class="muted" style="font-size:11px;"></span>
+      </div>
+      <pre id="scLog" class="code" style="max-height:260px;overflow:auto;white-space:pre-wrap;">각 버튼을 눌러 단계를 실행하세요. 자동 연쇄 없음 (토큰 절약).</pre>
+    </div>
+  </section>
+
+  <!-- 📜 대본 미리보기 모달 -->
+  <div id="scScriptModal" class="modal-overlay hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>📜 대본 미리보기 <span id="scScriptMeta" class="muted"></span></h3>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="scScriptCopyBtn" class="secondary">📋 전체 복사</button>
+          <button type="button" id="scScriptDownloadBtn" class="secondary">📥 다운로드</button>
+          <button type="button" id="scScriptModalClose" class="secondary">✕</button>
+        </div>
+      </div>
+      <pre id="scScriptModalText" class="code-box"></pre>
+    </div>
+  </div>
+
+  <script type="module" src="/sc-console.js"></script>
+
+  <main class="layout">
+    <aside class="panel jobs-panel">
+      <div class="panel-head">
+        <h2>Jobs</h2>
+        <span class="badge" id="jobCount">0</span>
+      </div>
+      <div id="jobList" class="job-list"></div>
+    </aside>
+
+    <section class="panel detail-panel">
+      <div class="panel-head">
+        <h2 id="detailTitle">Job detail</h2>
+        <div class="tab-nav hidden" id="tabNav">
+          <button type="button" class="tab-btn active" data-tab="summary">📊 요약</button>
+          <button type="button" class="tab-btn" data-tab="script">📜 대본</button>
+          <button type="button" class="tab-btn" data-tab="characters">👥 캐릭터</button>
+          <button type="button" class="tab-btn" data-tab="scenes">🎬 장면 프롬프트</button>
+          <button type="button" class="tab-btn" data-tab="ops">⚙️ 운영</button>
+        </div>
+      </div>
+      <div id="detailEmpty" class="empty">왼쪽에서 job을 선택하세요.</div>
+      <div id="detailBody" class="hidden">
+        <!-- TAB 1: Summary -->
+        <div id="tabSummary" class="tab-content active">
+          <div class="card wide">
+            <h3>파이프라인 요약 & 산출물 현황</h3>
+            <div id="summaryOverview"></div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Script -->
+        <div id="tabScript" class="tab-content hidden">
+          <div class="card wide">
+            <h3>대본 전문 (script/final.txt)</h3>
+            <pre id="scriptFinalText" class="code-box">로딩 중...</pre>
+          </div>
+          <div class="card wide">
+            <h3>씬별 자막 명세 (script-scenes.json)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Scene ID</th><th>구분</th><th>자막 텍스트</th></tr>
+                </thead>
+                <tbody id="scriptScenesTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Characters -->
+        <div id="tabCharacters" class="tab-content hidden">
+          <div class="card wide">
+            <h3>캐릭터 바이블 & 프롬프트 앵커</h3>
+            <div id="characterListGrid" class="char-grid"></div>
+          </div>
+        </div>
+
+        <!-- TAB 4: Scenes -->
+        <div id="tabScenes" class="tab-content hidden">
+          <div class="card wide">
+            <h3>Visual Slot별 컴파일 프롬프트 (Google Flow)</h3>
+            <div id="scenesListAccordion"></div>
+          </div>
+        </div>
+
+        <!-- TAB 5: Operations (Existing Detail Cards) -->
+        <div id="tabOps" class="tab-content hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>상태</h3>
+            <dl id="detailMeta"></dl>
+          </div>
+          <div class="card">
+            <h3>CapCut</h3>
+            <dl id="detailCapcut"></dl>
+            <div class="row-actions">
+              <button type="button" id="btnRevealJob" class="secondary">Job 폴더</button>
+              <button type="button" id="btnRevealHandoff" class="secondary">Handoff</button>
+              <button type="button" id="btnRevealDraft" class="secondary">Draft 폴더</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>산출물</h3>
+            <ul id="detailFiles" class="file-list"></ul>
+          </div>
+          <div class="card wide">
+            <h3>파이프라인 / 승인 게이트</h3>
+            <div class="row-actions">
+              <button type="button" id="btnRun" class="secondary">run</button>
+              <button type="button" id="btnResume" class="secondary">resume</button>
+              <button type="button" id="btnCancel" class="secondary">cancel</button>
+              <button type="button" id="btnStatus" class="secondary">status</button>
+            </div>
+            <div class="gate-form">
+              <label>select-concept option
+                <input id="inpConcept" placeholder="concept-c01" />
+              </label>
+              <button type="button" id="btnSelectConcept" class="secondary">select-concept</button>
+              <label>approve-concept artifact-set-hash
+                <input id="inpHash1" placeholder="64-char hex" />
+              </label>
+              <button type="button" id="btnApprove1" class="secondary">approve-concept</button>
+              <label>select-thumbnail-copy
+                <input id="inpCopy" placeholder="copy-01" />
+              </label>
+              <button type="button" id="btnSelectCopy" class="secondary">select-thumbnail</button>
+              <label>approve-production artifact-set-hash
+                <input id="inpHash2" placeholder="64-char hex" />
+              </label>
+              <button type="button" id="btnApprove2" class="secondary">approve-production</button>
+            </div>
+            <p class="muted" id="gateHints"></p>
+          </div>
+          <div class="card wide">
+            <h3>최근 history</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>stage</th><th>to</th><th>at</th></tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- /tabOps -->
+        <pre id="detailJson" class="code"></pre>
+      </div>
+    </section>
+  </main>
+
+  <section class="panel log-panel">
+    <div class="panel-head"><h2>Action log</h2></div>
+    <pre id="log" class="code log"></pre>
+  </section>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

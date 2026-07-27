@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "1.0.0",
+  "model": "gemma4:12b",
+  "digest": "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c",
+  "sizeBytes": 7556508396,
+  "quantization": "Q4_K_M",
+  "capabilities": ["completion", "vision", "audio", "tools", "thinking"]
+}
