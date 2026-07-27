@@ -214,3 +214,50 @@ export function buildImageTrackPlan({ slots, totalDurationMs, minSegmentMs = 500
     totalDurationSec: Math.round((totalMs / 1000) * 1000) / 1000
   };
 }
+
+/**
+ * Decides what CapCut handoff this job can honestly claim.
+ *
+ * Assembly used to write a small JSON into the export directory and tell the operator to
+ * open it from CapCut's project list. A CapCut project is `draft_content.json` +
+ * `draft_meta_info.json` inside CapCut's own drafts folder, so there was never anything
+ * to open — the instruction sent people looking for a project that did not exist.
+ *
+ * A real draft needs a picture track to cut against and a CapCut install to write into.
+ * Without both, this reports `manual-import` and says so plainly.
+ */
+export function buildCapCutHandoff({
+  narrationWavPath,
+  narrationDurationSec,
+  srtPath,
+  videoSegments = [],
+  draftsDirExists = false
+}) {
+  const canBuildDraft = Boolean(draftsDirExists) && videoSegments.length > 0 && narrationDurationSec > 0;
+
+  const files = {
+    narration: narrationWavPath || null,
+    captions: srtPath || null,
+    segmentCount: videoSegments.length
+  };
+
+  if (canBuildDraft) {
+    return {
+      mode: "capcut-draft",
+      canBuildDraft: true,
+      files,
+      note: "CapCut 드래프트를 생성합니다. CapCut을 실행하면 프로젝트 목록에 나타납니다."
+    };
+  }
+
+  const reason = !draftsDirExists
+    ? "CapCut 드래프트 폴더를 찾을 수 없습니다"
+    : "배경 이미지 트랙이 없어 편집할 영상 트랙을 만들 수 없습니다";
+
+  return {
+    mode: "manual-import",
+    canBuildDraft: false,
+    files,
+    note: `${reason}. 아래 파일을 CapCut에서 수동으로 가져오세요 — 나레이션 오디오와 자막(SRT) 경로입니다. (자동 드래프트 생성 아님)`
+  };
+}

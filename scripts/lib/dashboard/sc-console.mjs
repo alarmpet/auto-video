@@ -164,6 +164,42 @@ const BOOK_META = {
 };
 
 /**
+ * Title and author for a book, from the compiled catalogue first.
+ *
+ * `BOOK_META` above covers 8 books; the catalogue covers 78 with `titleKo`, `authorName`,
+ * `authorDeathYear` and `firstPublicationYear`. Reading only the hardcoded table meant
+ * gutenberg-103 published as "gutenberg-103" with a copyright notice crediting "Unknown"
+ * instead of Jules Verne — on a notice whose whole purpose is attribution.
+ */
+function resolveBookMetadata(workspaceRoot, bookId) {
+  for (const rel of ["data/sleep-classics/catalog.index.json", "data/sleep-classics/catalog-pack.json"]) {
+    const p = join(workspaceRoot, rel);
+    if (!existsSync(p)) continue;
+    try {
+      const entry = (JSON.parse(readFileSync(p, "utf8")).books || []).find(b => b.bookId === bookId);
+      if (entry) {
+        return {
+          title: entry.titleKo || entry.titleEn || bookId,
+          authorName: entry.authorName || "Unknown",
+          authorDeath: entry.authorDeathYear ?? null,
+          firstPub: entry.firstPublicationYear ?? null
+        };
+      }
+    } catch {}
+  }
+  const fallback = BOOK_META[bookId];
+  if (fallback) {
+    return {
+      title: fallback.title,
+      authorName: fallback.authorName || "Unknown",
+      authorDeath: fallback.authorDeath ?? null,
+      firstPub: fallback.firstPub ?? null
+    };
+  }
+  return { title: bookId, authorName: "Unknown", authorDeath: null, firstPub: null };
+}
+
+/**
  * Adaptation constants come from the sleep-classics profile so the console's estimates and
  * the chapterizer's actual output cannot drift apart. Previously the compression ratio was
  * hardcoded at 0.39 in two places here.
@@ -541,7 +577,7 @@ export function generateSeoMetadata({ workspaceRoot, book, minutes = 120, part =
     } catch {}
   }
 
-  const meta = BOOK_META[book] || { title: book, authorName: "Unknown", authorDeath: null, firstPub: null };
+  const meta = resolveBookMetadata(workspaceRoot, book);
   const pdNotice = buildPdLicenseNotice({
     bookId: book,
     titleKo: meta.title || book,
@@ -566,7 +602,13 @@ export function generateSeoMetadata({ workspaceRoot, book, minutes = 120, part =
       { main: "생각이 너무 많은 밤에", sub: "편안한 수면 낭독" },
       { main: "마음이 조용해지는 소설", sub: "수면 오디오북" }
     ],
-    tags: filterForbiddenEfficacyClaims(`${meta.title || book}, 오디오북, 수면오디오북, 수면소설, 꿀잠, 고전문학, 오만과편견, 백색소음`),
+    // Tags are derived from this book. They used to end with a hardcoded "오만과편견",
+    // so every video in the channel was tagged with Pride and Prejudice.
+    tags: filterForbiddenEfficacyClaims(
+      [meta.title, meta.authorName !== "Unknown" ? meta.authorName : null, "오디오북", "수면오디오북", "수면소설", "꿀잠", "고전문학", "백색소음"]
+        .filter(Boolean)
+        .join(", ")
+    ),
     hashtags: ["#수면오디오북", "#오디오북", "#수면소설", "#꿀잠", "#고전문학"]
   };
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan, buildCaptionCues } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
+import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan, buildCaptionCues, buildCapCutHandoff } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
 
 test("formatSrtTimestamp formats milliseconds into HH:MM:SS,mmm string", () => {
   assert.equal(formatSrtTimestamp(0), "00:00:00,000");
@@ -287,4 +287,69 @@ test("generateSrtFromTimeline emits the re-cued captions with no blank lines ins
     assert.ok(lines[2].trim().length > 0);
   }
   assert.ok(blocks.length > 1);
+});
+
+// ---- CapCut handoff honesty (N3) ----
+// Assembly wrote a 573-byte JSON into the export directory and told the operator
+// "CapCut PC에서 편집 가능한 프로젝트 드래프트가 생성되었습니다. CapCut을 실행하여 프로젝트
+// 목록에서 선택하세요" — but a CapCut project is draft_content.json + draft_meta_info.json
+// inside CapCut's own drafts folder, so there was never anything to find.
+
+test("buildCapCutHandoff reports a real draft when the pieces for one exist", () => {
+  const handoff = buildCapCutHandoff({
+    narrationWavPath: "/job/full_narration.wav",
+    narrationDurationSec: 5909,
+    srtPath: "/job/captions.srt",
+    videoSegments: [
+      { imagePath: "/job/images/a.png", durationSec: 150 },
+      { imagePath: "/job/images/b.png", durationSec: 150 }
+    ],
+    draftsDirExists: true
+  });
+
+  assert.equal(handoff.mode, "capcut-draft");
+  assert.equal(handoff.canBuildDraft, true);
+});
+
+test("buildCapCutHandoff refuses to claim a draft when there is no picture track", () => {
+  const handoff = buildCapCutHandoff({
+    narrationWavPath: "/job/full_narration.wav",
+    narrationDurationSec: 5909,
+    srtPath: "/job/captions.srt",
+    videoSegments: [],
+    draftsDirExists: true
+  });
+
+  assert.equal(handoff.mode, "manual-import");
+  assert.equal(handoff.canBuildDraft, false);
+  assert.match(handoff.note, /수동/, "the note must tell the operator to import manually");
+  assert.ok(!/프로젝트 목록에서 선택/.test(handoff.note), "must not send them looking for a project that does not exist");
+});
+
+test("buildCapCutHandoff refuses to claim a draft when CapCut is not installed", () => {
+  const handoff = buildCapCutHandoff({
+    narrationWavPath: "/job/full_narration.wav",
+    narrationDurationSec: 5909,
+    srtPath: "/job/captions.srt",
+    videoSegments: [{ imagePath: "/job/images/a.png", durationSec: 150 }],
+    draftsDirExists: false
+  });
+
+  assert.equal(handoff.mode, "manual-import");
+  assert.equal(handoff.canBuildDraft, false);
+});
+
+test("buildCapCutHandoff always lists the files the operator actually needs", () => {
+  for (const segs of [[], [{ imagePath: "/job/images/a.png", durationSec: 150 }]]) {
+    const handoff = buildCapCutHandoff({
+      narrationWavPath: "/job/full_narration.wav",
+      narrationDurationSec: 5909,
+      srtPath: "/job/captions.srt",
+      videoSegments: segs,
+      draftsDirExists: true
+    });
+    assert.equal(handoff.files.narration, "/job/full_narration.wav");
+    assert.equal(handoff.files.captions, "/job/captions.srt");
+    assert.ok(handoff.note.length > 0);
+  }
 });

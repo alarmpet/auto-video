@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
-import { generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan } from "./lib/yadam/sleep-assemble-utils.mjs";
+import { generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan, buildCapCutHandoff } from "./lib/yadam/sleep-assemble-utils.mjs";
 
 /** Max tolerated difference between the rendered narration and the timeline it was planned from. */
 const DRIFT_TOLERANCE_MS = 500;
@@ -126,6 +126,10 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
 
   const rawTimeline = JSON.parse(readFileSync(timelinePath, "utf8"));
   const audioDir = join(exportDir, "audio");
+  const hostConfigPath = join(workspaceRoot, "config/host.local.json");
+  const hostConfig = existsSync(hostConfigPath)
+    ? (() => { try { return JSON.parse(readFileSync(hostConfigPath, "utf8")); } catch { return {}; } })()
+    : {};
 
   // 1. Plan the merged narration. The timeline's inter-scene gaps must be rendered as real
   //    silence, otherwise the audio ends up shorter than the timeline and the burned-in
@@ -155,6 +159,20 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
     if (!existsSync(p)) return null;
     try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; }
   })();
+
+  // Planned here (not at render time) so the CapCut handoff below can tell whether there
+  // is a picture track to cut against.
+  let imageTrackSegments = [];
+  let imageTrackError = null;
+  if (imageManifest) {
+    if (imageManifest.qaOk === false) {
+      imageTrackError = "챕터 이미지 QA 실패 상태";
+    } else {
+      const trackPlan = buildImageTrackPlan({ slots: imageManifest.slots, totalDurationMs: 0 });
+      if (trackPlan.ok) imageTrackSegments = trackPlan.segments;
+      else imageTrackError = trackPlan.error;
+    }
+  }
 
   const ambientDir = join(workspaceRoot, "data/sleep-classics/ambient");
   let bgImagePath = null;
@@ -196,19 +214,33 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
   const capcutDraftDir = join(exportDir, "capcut-draft");
   mkdirSync(capcutDraftDir, { recursive: true });
 
-  const capcutDraftMeta = {
-    format: "capcut-draft-v1",
-    book,
-    minutes,
-    part,
-    totalScenes: timeline.length,
-    srtPath: srtPath,
-    fullAudioWav,
-    ambientImagePath: bgImagePath,
-    note: "CapCut PC에서 편집 가능한 프로젝트 드래프트가 생성되었습니다. CapCut을 실행하여 프로젝트 목록에서 선택 후 편집/내보내기를 진행하세요."
-  };
-  writeFileSync(join(capcutDraftDir, "draft_meta.json"), JSON.stringify(capcutDraftMeta, null, 2) + "\n", "utf8");
-  console.log(`[sc-assemble] CapCut PC 드래프트 생성 완료: ${capcutDraftDir}`);
+  // What this job can honestly offer CapCut. Never claim a draft that does not exist.
+  const capcutDraftsDir = hostConfig?.delivery?.capcut?.draftsDir || null;
+  const handoff = buildCapCutHandoff({
+    narrationWavPath: fullAudioWav,
+    narrationDurationSec: renderedMs / 1000,
+    srtPath,
+    videoSegments: imageTrackSegments,
+    draftsDirExists: Boolean(capcutDraftsDir && existsSync(capcutDraftsDir))
+  });
+
+  writeFileSync(
+    join(capcutDraftDir, "handoff.json"),
+    JSON.stringify({
+      format: "sleep-classics-capcut-handoff-v2",
+      book, minutes, part,
+      mode: handoff.mode,
+      totalScenes: timeline.length,
+      files: handoff.files,
+      srtPath,
+      fullAudioWav,
+      ambientImagePath: bgImagePath,
+      capcutDraftsDir,
+      note: handoff.note
+    }, null, 2) + "\n",
+    "utf8"
+  );
+  console.log(`[sc-assemble] CapCut 핸드오프 [${handoff.mode}]: ${handoff.note}`);
 
   // 6. Assemble local video.mp4 via ffmpeg (Quick preview fallback), captions burned in
   const videoMp4Path = join(exportDir, "video.mp4");
@@ -238,20 +270,15 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
     // checklist and every planned slot has a real file. Anything less falls back to the
     // single still rather than shipping a video with black stretches.
     if (imageManifest) {
-      if (imageManifest.qaOk === false) {
-        console.warn(`[sc-assemble] 챕터 이미지 QA 실패 상태 — 단일 앰비언트 이미지로 대체합니다.`);
+      const trackPlan = imageTrackSegments.length > 0
+        ? buildImageTrackPlan({ slots: imageManifest.slots, totalDurationMs: plan.expectedDurationMs })
+        : { ok: false, error: imageTrackError || "이미지 트랙 없음" };
+      if (!trackPlan.ok) {
+        console.warn(`[sc-assemble] 챕터 이미지 트랙 사용 불가 (${trackPlan.error}) — 단일 앰비언트 이미지로 대체합니다.`);
       } else {
-        const trackPlan = buildImageTrackPlan({
-          slots: imageManifest.slots,
-          totalDurationMs: plan.expectedDurationMs
-        });
-        if (!trackPlan.ok) {
-          console.warn(`[sc-assemble] 챕터 이미지 트랙 사용 불가 (${trackPlan.error}) — 단일 앰비언트 이미지로 대체합니다.`);
-        } else {
-          videoTrackPath = renderImageTrack({ segments: trackPlan.segments, workDir: join(exportDir, "video-segments") });
-          visualMode = "chapter-images";
-          console.log(`[sc-assemble] 챕터 이미지 트랙 렌더 완료: ${trackPlan.segments.length}장 · ${(trackPlan.totalDurationSec / 60).toFixed(1)}분`);
-        }
+        videoTrackPath = renderImageTrack({ segments: trackPlan.segments, workDir: join(exportDir, "video-segments") });
+        visualMode = "chapter-images";
+        console.log(`[sc-assemble] 챕터 이미지 트랙 렌더 완료: ${trackPlan.segments.length}장 · ${(trackPlan.totalDurationSec / 60).toFixed(1)}분`);
       }
     }
 

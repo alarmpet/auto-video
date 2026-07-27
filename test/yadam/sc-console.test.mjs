@@ -462,3 +462,67 @@ test("readRunEstimate reports chapter counts and how many are already cached", a
     await rm(ws, { recursive: true, force: true });
   }
 });
+
+// generateSeoMetadata read an 8-book hardcoded table while the catalogue holds 78 with
+// full metadata. Running gutenberg-103 produced a title of "gutenberg-103", a copyright
+// notice crediting "Unknown" instead of Jules Verne, and tags carrying another book's
+// name ("오만과편견") on every single video.
+test("generateSeoMetadata takes title and author from the catalogue", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-seo-cat-"));
+  try {
+    await mkdir(join(ws, "data/sleep-classics"), { recursive: true });
+    await writeFile(join(ws, "data/sleep-classics/catalog.index.json"), JSON.stringify({
+      books: [{
+        bookId: "gutenberg-103",
+        titleKo: "80일간의 세계 일주",
+        titleEn: "Around the World in Eighty Days",
+        authorName: "Jules Verne",
+        authorDeathYear: 1905,
+        firstPublicationYear: 1872
+      }]
+    }), "utf8");
+
+    const { metadata } = generateSeoMetadata({ workspaceRoot: ws, book: "gutenberg-103", minutes: 120, part: 1 });
+
+    for (const t of metadata.titles) {
+      assert.ok(t.title.includes("80일간의 세계 일주"), `raw book id leaked into a title: ${t.title}`);
+      assert.ok(!t.title.includes("gutenberg-103"));
+    }
+    assert.ok(metadata.pdNotice.includes("Jules Verne"), metadata.pdNotice);
+    assert.ok(metadata.pdNotice.includes("1905"));
+    assert.ok(metadata.pdNotice.includes("1872"));
+    assert.ok(!metadata.pdNotice.includes("Unknown"));
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("generateSeoMetadata never tags a video with a different book's name", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-seo-tags-"));
+  try {
+    await mkdir(join(ws, "data/sleep-classics"), { recursive: true });
+    await writeFile(join(ws, "data/sleep-classics/catalog.index.json"), JSON.stringify({
+      books: [{ bookId: "gutenberg-103", titleKo: "80일간의 세계 일주", authorName: "Jules Verne", authorDeathYear: 1905, firstPublicationYear: 1872 }]
+    }), "utf8");
+
+    const { metadata } = generateSeoMetadata({ workspaceRoot: ws, book: "gutenberg-103", minutes: 120, part: 1 });
+
+    assert.ok(!metadata.tags.includes("오만과편견"), `foreign book name in tags: ${metadata.tags}`);
+    assert.ok(!metadata.tags.includes("gutenberg-103"), "the raw id is not a search term");
+    assert.ok(metadata.tags.includes("80일간의 세계 일주"));
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("generateSeoMetadata falls back cleanly for a book missing from the catalogue", async () => {
+  const ws = await mkdtemp(join(tmpdir(), "sc-seo-miss-"));
+  try {
+    const { ok, metadata } = generateSeoMetadata({ workspaceRoot: ws, book: "unknown-book", minutes: 90, part: 1 });
+    assert.equal(ok, true);
+    assert.ok(metadata.titles.length === 3, "still produces a usable pack");
+    assert.ok(metadata.pdNotice.length > 0);
+  } finally {
+    await rm(ws, { recursive: true, force: true });
+  }
+});
