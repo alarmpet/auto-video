@@ -307,8 +307,8 @@ test("buildCapCutHandoff reports a real draft when the pieces for one exist", ()
     draftsDirExists: true
   });
 
-  assert.equal(handoff.mode, "capcut-draft");
-  assert.equal(handoff.canBuildDraft, true);
+  assert.equal(handoff.canBuildDraft, true, "the pieces for a draft exist");
+  assert.equal(handoff.draftBuilt, false, "but nothing built one");
 });
 
 test("buildCapCutHandoff refuses to claim a draft when there is no picture track", () => {
@@ -352,4 +352,37 @@ test("buildCapCutHandoff always lists the files the operator actually needs", ()
     assert.equal(handoff.files.captions, "/job/captions.srt");
     assert.ok(handoff.note.length > 0);
   }
+});
+
+// Regression: buildCapCutHandoff reported mode "capcut-draft" with the note "CapCut
+// 드래프트를 생성합니다. CapCut을 실행하면 프로젝트 목록에 나타납니다" whenever the
+// preconditions were met — but assembly never builds one, so the CapCut drafts folder
+// stayed empty and the operator was sent looking for a project again. Reporting that a
+// draft COULD be built is not the same as reporting that one WAS.
+test("buildCapCutHandoff never claims a draft it did not build", () => {
+  const handoff = buildCapCutHandoff({
+    narrationWavPath: "/job/full_narration.wav",
+    narrationDurationSec: 5909,
+    srtPath: "/job/captions.srt",
+    videoSegments: [{ imagePath: "/job/images/a.png", durationSec: 150 }],
+    draftsDirExists: true
+  });
+
+  assert.equal(handoff.draftBuilt, false, "nothing built a draft");
+  assert.ok(!/생성합니다|나타납니다/.test(handoff.note), `note claims creation: ${handoff.note}`);
+  assert.match(handoff.note, /수동|직접/, "must tell the operator to import the files themselves");
+});
+
+test("buildCapCutHandoff still reports whether a draft is possible", () => {
+  const ready = buildCapCutHandoff({
+    narrationWavPath: "/a.wav", narrationDurationSec: 10, srtPath: "/a.srt",
+    videoSegments: [{ imagePath: "/i.png", durationSec: 10 }], draftsDirExists: true
+  });
+  assert.equal(ready.canBuildDraft, true, "the pieces for a draft exist");
+
+  const notReady = buildCapCutHandoff({
+    narrationWavPath: "/a.wav", narrationDurationSec: 10, srtPath: "/a.srt",
+    videoSegments: [], draftsDirExists: true
+  });
+  assert.equal(notReady.canBuildDraft, false);
 });

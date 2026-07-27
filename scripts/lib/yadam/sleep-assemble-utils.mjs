@@ -241,23 +241,22 @@ export function buildCapCutHandoff({
     segmentCount: videoSegments.length
   };
 
-  if (canBuildDraft) {
-    return {
-      mode: "capcut-draft",
-      canBuildDraft: true,
-      files,
-      note: "CapCut 드래프트를 생성합니다. CapCut을 실행하면 프로젝트 목록에 나타납니다."
-    };
-  }
-
-  const reason = !draftsDirExists
+  // Nothing here builds a draft — assembly only writes this manifest. Saying a draft
+  // "will appear in CapCut's project list" was the original defect and reporting
+  // capability as if it were a result reintroduced it. `canBuildDraft` describes what the
+  // pieces would allow; `draftBuilt` describes what actually happened.
+  const readyNote = "CapCut 드래프트 자동 생성은 아직 연결되지 않았습니다. 아래 파일을 CapCut에서 직접 가져오세요 (나레이션 오디오 + 자막 SRT + video-segments/).";
+  const blockedReason = !draftsDirExists
     ? "CapCut 드래프트 폴더를 찾을 수 없습니다"
     : "배경 이미지 트랙이 없어 편집할 영상 트랙을 만들 수 없습니다";
 
   return {
     mode: "manual-import",
-    canBuildDraft: false,
+    canBuildDraft,
+    draftBuilt: false,
     files,
-    note: `${reason}. 아래 파일을 CapCut에서 수동으로 가져오세요 — 나레이션 오디오와 자막(SRT) 경로입니다. (자동 드래프트 생성 아님)`
+    note: canBuildDraft
+      ? readyNote
+      : `${blockedReason}. 아래 파일을 CapCut에서 수동으로 가져오세요 — 나레이션 오디오와 자막(SRT) 경로입니다.`
   };
 }
