@@ -15,6 +15,8 @@
  * See research.md §7.5 (static-ambient QA) and §7.10 (audio pipeline contract).
  */
 
+import { join, isAbsolute } from "node:path";
+
 /** How long one image is held on screen. Low-stimulus pacing for sleep viewing. */
 export const DEFAULT_IMAGE_HOLD_SECONDS = 150;
 
@@ -227,4 +229,60 @@ export function runStaticAmbientChecklist({ slots, timelineEndMs, probe, coverag
     skippedChecks: [],
     failures
   };
+}
+
+/**
+ * How long the runner is willing to block on an account cooldown before giving up on an
+ * image. Six accounts paced at 60s each put every slot ~3 minutes out once they have all
+ * been hit in quick succession, so a short cap makes the whole book fail at once — the
+ * first live run lost 49 of 52 images to a 150s cap.
+ */
+export const DEFAULT_MAX_FLOW_WAIT_MS = 12 * 60_000;
+
+/**
+ * What to do when a Flow generation attempt fails.
+ *
+ * Flow paces submissions per account slot (`minSubmitGapMs`), and the pacer raises
+ * FLOW_RATE_LIMITED carrying the moment that slot frees up. Treating that as a terminal
+ * failure — as the first live run did — throws the image away and burns through the whole
+ * book in minutes: 3 of 52 images survived. Another account is tried first; only once
+ * every slot is exhausted does it wait, and only for a cooldown short enough to be worth
+ * blocking on.
+ */
+export function planFlowRetry({
+  error,
+  releaseTimesMs = [],
+  triedSlotIds = [],
+  slotCount = 1,
+  nowMs = Date.now(),
+  maxWaitMs = DEFAULT_MAX_FLOW_WAIT_MS
+}) {
+  const exhausted = triedSlotIds.length >= slotCount;
+  if (!exhausted) return { action: "other-slot" };
+
+  const isRateLimit = error?.code === "FLOW_RATE_LIMITED" || error?.failureCode === "FLOW_RATE_LIMITED";
+  if (!isRateLimit) return { action: "give-up" };
+
+  // Each slot reports its own release time; wait for whichever frees up first rather than
+  // for the last one that happened to be tried.
+  const candidates = [...releaseTimesMs, error?.nextAllowedAtMs]
+    .map(Number)
+    .filter(Number.isFinite);
+  if (candidates.length === 0) return { action: "give-up" };
+
+  const waitMs = Math.max(0, Math.min(...candidates) - nowMs);
+  if (waitMs > maxWaitMs) return { action: "give-up", waitMs };
+  return { action: "wait", waitMs };
+}
+
+/**
+ * The Flow provider reports `outputPath` relative to the job directory. Storing it as-is
+ * made every `existsSync` check fail from the process cwd, so images that had genuinely
+ * been generated were reported missing by the static-ambient gate and skipped by assembly.
+ */
+export function resolveGeneratedImagePath(jobDir, outputPath) {
+  const p = String(outputPath || "");
+  if (!p) return null;
+  if (isAbsolute(p) || /^[a-zA-Z]:[\/]/.test(p)) return p;
+  return join(jobDir, p);
 }

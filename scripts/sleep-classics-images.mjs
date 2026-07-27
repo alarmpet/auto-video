@@ -27,9 +27,12 @@ import {
   buildLocalPromptRequest,
   sanitizeImagePrompt,
   runStaticAmbientChecklist,
+  planFlowRetry,
+  resolveGeneratedImagePath,
   DEFAULT_IMAGE_HOLD_SECONDS
 } from "./lib/yadam/images/chapter-image-planner.mjs";
 import { createGoogleFlowImageProvider } from "./lib/providers/google-flow/index.mjs";
+import { resolveSceneContext, resolveAccountRouterConfig } from "./lib/providers/google-flow/account-router.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -190,30 +193,64 @@ export async function generateChapterImages({
   });
   console.log(`[sc-images] Flow 생성 대상 ${targets.length}/${plan.slots.length} 슬롯.`);
 
+  const routerConfig = resolveAccountRouterConfig(hostConfig);
+  const slotCount = Math.max(1, routerConfig.slots.length);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
   const failures = [];
   let done = 0;
-  for (const slot of targets) {
+  for (const [i, slot] of targets.entries()) {
     if (!slot.prompt) {
       failures.push({ slotId: slot.slotId, error: "프롬프트 없음 — --prompts를 먼저 실행하세요." });
       continue;
     }
-    try {
-      const result = await provider.generateAsset({
-        jobDir,
-        assetId: slot.slotId,
-        prompt: slot.prompt,
-        aspectRatio: hostConfig?.googleFlow?.aspectRatio || "16:9",
-        // Same slot + same prompt must never be billed twice.
-        idempotencyKey: `${book}-${minutes}-${part}-${slot.slotId}-${slot.excerptHash}`,
-        onProgress: p => p?.message && console.log(`[sc-images] ${slot.slotId}: ${p.message}`)
-      });
-      slot.imagePath = result.outputPath;
-      done++;
-      console.log(`[sc-images] Progress: ${done}/${targets.length} images (${Math.round((done / targets.length) * 100)}%) - ${slot.slotId}`);
-    } catch (err) {
+
+    // Flow paces submissions per account slot, so one image may have to try several
+    // accounts — and wait — before it goes through. Giving up on the first
+    // FLOW_RATE_LIMITED produced 3 usable images out of 52 on the first live run.
+    const triedSlotIds = [];
+    const releaseTimesMs = [];
+    let lastError = null;
+    while (true) {
+      const ctx = resolveSceneContext({ hostConfig, sceneOrder: i, excludedSlotIds: triedSlotIds });
+      triedSlotIds.push(ctx.slot.id);
+      try {
+        const result = await provider.generateAsset({
+          jobDir,
+          assetId: slot.slotId,
+          prompt: slot.prompt,
+          aspectRatio: hostConfig?.googleFlow?.aspectRatio || "16:9",
+          flowAccountSlotId: ctx.slot.id,
+          sceneOrder: i,
+          // Same slot + same prompt must never be billed twice.
+          idempotencyKey: `${book}-${minutes}-${part}-${slot.slotId}-${slot.excerptHash}`,
+          onProgress: p => p?.message && console.log(`[sc-images] ${slot.slotId}: ${p.message}`)
+        });
+        // The provider reports a job-relative path; anchor it so every later
+        // existsSync (QA gate, assembly, console grid) actually finds the file.
+        slot.imagePath = resolveGeneratedImagePath(jobDir, result.outputPath);
+        lastError = null;
+        done++;
+        console.log(`[sc-images] Progress: ${done}/${targets.length} images (${Math.round((done / targets.length) * 100)}%) - ${slot.slotId} [${ctx.slot.id}]`);
+        break;
+      } catch (err) {
+        lastError = err;
+        if (Number.isFinite(Number(err?.nextAllowedAtMs))) releaseTimesMs.push(Number(err.nextAllowedAtMs));
+        const decision = planFlowRetry({ error: err, releaseTimesMs, triedSlotIds, slotCount, nowMs: Date.now() });
+        if (decision.action === "give-up") break;
+        if (decision.action === "wait") {
+          console.log(`[sc-images] 모든 계정 쿨다운 — ${Math.round(decision.waitMs / 1000)}초 대기 후 ${slot.slotId} 재시도`);
+          await sleep(decision.waitMs);
+          triedSlotIds.length = 0;
+          releaseTimesMs.length = 0;
+        }
+      }
+    }
+
+    if (lastError) {
       // Partial failure is expected (Flow pacing / cooldowns): keep what succeeded.
-      failures.push({ slotId: slot.slotId, error: err.message });
-      console.error(`[sc-images] ${slot.slotId} 생성 실패: ${err.message}`);
+      failures.push({ slotId: slot.slotId, error: lastError.message, triedSlots: [...triedSlotIds] });
+      console.error(`[sc-images] ${slot.slotId} 생성 실패 (${triedSlotIds.length}회 시도): ${lastError.message}`);
     }
     writeFileSync(planPath, JSON.stringify(plan, null, 2) + "\n", "utf8");
   }

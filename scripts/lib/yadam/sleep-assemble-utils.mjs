@@ -3,6 +3,8 @@
  * Formats SRT captions and manages video rendering workflows.
  */
 
+import { splitTextIntoCues } from "./subtitle-service.mjs";
+
 export function formatSrtTimestamp(ms) {
   const totalMs = Math.max(0, Math.floor(ms));
   const hrs = Math.floor(totalMs / 3600000);
@@ -18,25 +20,85 @@ export function formatSrtTimestamp(ms) {
   return `${hh}:${mm}:${ss},${mmm}`;
 }
 
-export function generateSrtFromTimeline(timeline) {
-  if (!Array.isArray(timeline)) return "";
-  const blocks = [];
+function graphemeCount(text) {
+  return Array.from(new Intl.Segmenter("ko", { granularity: "grapheme" }).segment(text)).length;
+}
 
-  for (let i = 0; i < timeline.length; i++) {
-    const item = timeline[i];
-    const index = i + 1;
-    const startStr = formatSrtTimestamp(item.startMs || 0);
-    const endStr = formatSrtTimestamp(item.endMs || (item.startMs + 3000));
-    const rawText = (item.text || "").trim();
-    // Multi-voice scenes get a speaker prefix so the caption shows who's talking;
-    // the plain narrator track is left unprefixed to match the existing single-voice look.
+/**
+ * Collapses a scene's text into one caption line's worth of whitespace.
+ *
+ * A blank line terminates a cue in SRT. Chapter headings in the adapted script carry a
+ * trailing `\n\n`, which used to ride into the caption and truncate it — the text after
+ * the blank line became an orphan block with no index or timestamp.
+ */
+function normalizeCueText(text) {
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\s*\n\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Derives readable caption cues from the audio timeline.
+ *
+ * Captions used to be one per TTS scene, but scene size is set by the synthesizer's
+ * tensor limit (200 chars), not by what anyone can read — a single caption could run 200
+ * characters across five full-width lines for 33 seconds. Cues are re-derived from the
+ * text with `splitTextIntoCues` (the same 26-grapheme rule the yadam pipeline uses) and
+ * given a share of their scene's span proportional to their length, so they tile the
+ * scene exactly: no gaps, no overlap, nothing outside it.
+ *
+ * The speaker label goes on the first cue of a scene only — repeating it on every cue of
+ * one line of dialogue reads as stuttering.
+ */
+export function buildCaptionCues(timeline) {
+  const items = Array.isArray(timeline) ? timeline : [];
+  const cues = [];
+
+  for (const item of items) {
+    const text = normalizeCueText(item.text);
+    if (!text) continue;
+
+    const startMs = item.startMs || 0;
+    const endMs = item.endMs != null ? item.endMs : startMs + 3000;
+    const spanMs = Math.max(0, endMs - startMs);
+
+    const parts = splitTextIntoCues(text).map(s => s.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+
     const speakerName = item.speakerNameKo;
-    const text = speakerName && speakerName !== "나레이션" ? `[${speakerName}] ${rawText}` : rawText;
+    if (speakerName && speakerName !== "나레이션") {
+      parts[0] = `[${speakerName}] ${parts[0]}`;
+    }
 
-    blocks.push(`${index}\n${startStr} --> ${endStr}\n${text}`);
+    const weights = parts.map(p => Math.max(1, graphemeCount(p)));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+    let cursor = startMs;
+    parts.forEach((part, i) => {
+      const isLast = i === parts.length - 1;
+      const cueEnd = isLast ? endMs : cursor + Math.round((weights[i] / totalWeight) * spanMs);
+      cues.push({
+        sceneId: item.sceneId,
+        startMs: cursor,
+        endMs: Math.max(cursor, cueEnd),
+        text: part
+      });
+      cursor = cueEnd;
+    });
   }
 
-  return blocks.join("\n\n") + "\n";
+  return cues;
+}
+
+export function generateSrtFromTimeline(timeline) {
+  const cues = buildCaptionCues(timeline);
+  if (cues.length === 0) return "";
+
+  return cues
+    .map((cue, i) => `${i + 1}\n${formatSrtTimestamp(cue.startMs)} --> ${formatSrtTimestamp(cue.endMs)}\n${cue.text}`)
+    .join("\n\n") + "\n";
 }
 
 /**

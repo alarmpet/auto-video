@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
+import { formatSrtTimestamp, generateSrtFromTimeline, escapeSrtPathForFfmpeg, buildAudioConcatPlan, buildImageTrackPlan, buildCaptionCues } from "../../scripts/lib/yadam/sleep-assemble-utils.mjs";
 
 test("formatSrtTimestamp formats milliseconds into HH:MM:SS,mmm string", () => {
   assert.equal(formatSrtTimestamp(0), "00:00:00,000");
@@ -174,4 +174,117 @@ test("buildImageTrackPlan drops zero-length slots rather than emitting an empty 
   assert.equal(plan.ok, true);
   assert.deepEqual(plan.segments.map(s => s.slotId), ["img-0001", "img-0003"]);
   assert.equal(plan.totalDurationSec, 200);
+});
+
+// ---- caption re-cueing (N1) ----
+// Captions used to be one-per-TTS-scene. Scene size is the ONNX tensor limit (200 chars),
+// not a reading limit, so a caption could be 200 characters over 33 seconds rendered as
+// five full-bleed lines. Cues are now derived from the text independently of scene size.
+
+test("buildCaptionCues splits a long scene into short readable cues that tile the scene", () => {
+  const timeline = [{
+    sceneId: "scene-0001",
+    startMs: 0,
+    endMs: 33_000,
+    text: "제1장. 필리어스 포그와 파스파르투, 서로를 주인과 하인으로 받아들이다 1872년, 필리어스 포그 씨는 벌링턴 가든스의 새빌 로 7번지에 살고 있었다."
+  }];
+
+  const cues = buildCaptionCues(timeline);
+
+  assert.ok(cues.length > 1, "a 33-second scene must not be a single caption");
+  for (const c of cues) {
+    assert.ok(c.text.length <= 30, `cue too long: ${c.text.length} — ${c.text}`);
+    assert.ok(!c.text.includes("\n"), "a cue must be a single line");
+  }
+  // Cues tile the scene exactly: no gaps, no overlap, no spill outside it.
+  assert.equal(cues[0].startMs, 0);
+  assert.equal(cues.at(-1).endMs, 33_000);
+  for (let i = 1; i < cues.length; i++) {
+    assert.equal(cues[i].startMs, cues[i - 1].endMs, "cues must be contiguous");
+  }
+});
+
+test("buildCaptionCues collapses blank lines that would terminate an SRT cue", () => {
+  // Chapter headings in the adapted script carry a trailing \n\n. A blank line ends a cue
+  // in SRT, so this used to truncate the caption and orphan the rest of the text.
+  const timeline = [{
+    sceneId: "scene-0001",
+    startMs: 0,
+    endMs: 20_000,
+    text: "제1장. 어떤 제목\n\n1872년, 이야기가 시작되었다. 그는 조용히 걸었다."
+  }];
+
+  const cues = buildCaptionCues(timeline);
+
+  for (const c of cues) {
+    assert.ok(!/\n/.test(c.text), "no newline may survive into a cue");
+  }
+  const joined = cues.map(c => c.text).join(" ");
+  assert.ok(joined.includes("어떤 제목"));
+  assert.ok(joined.includes("이야기가 시작되었다"), "text after the blank line must not be lost");
+});
+
+test("buildCaptionCues puts the speaker label on the first cue only", () => {
+  const timeline = [{
+    sceneId: "scene-0001",
+    startMs: 0,
+    endMs: 20_000,
+    speakerNameKo: "파스파르투",
+    text: "바로 이런 집을 찾고 있었어요! 정말이지 오래 기다렸답니다. 이제야 마음이 놓이는군요."
+  }];
+
+  const cues = buildCaptionCues(timeline);
+
+  assert.ok(cues.length > 1);
+  assert.ok(cues[0].text.startsWith("[파스파르투]"));
+  for (const c of cues.slice(1)) {
+    assert.ok(!c.text.includes("[파스파르투]"), "the label must not repeat on every cue");
+  }
+});
+
+test("buildCaptionCues leaves narrator scenes unlabelled", () => {
+  const timeline = [{ sceneId: "scene-0001", startMs: 0, endMs: 5000, speakerNameKo: "나레이션", text: "그는 조용히 걸었다." }];
+  const cues = buildCaptionCues(timeline);
+  assert.ok(!cues[0].text.includes("["));
+});
+
+test("buildCaptionCues keeps a short scene as one cue", () => {
+  const timeline = [{ sceneId: "scene-0001", startMs: 1000, endMs: 4000, text: "네, 알겠습니다." }];
+  const cues = buildCaptionCues(timeline);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].startMs, 1000);
+  assert.equal(cues[0].endMs, 4000);
+});
+
+test("buildCaptionCues skips scenes with no speakable text", () => {
+  const timeline = [
+    { sceneId: "scene-0001", startMs: 0, endMs: 2000, text: "   \n  " },
+    { sceneId: "scene-0002", startMs: 2600, endMs: 5000, text: "정상 문장입니다." }
+  ];
+  const cues = buildCaptionCues(timeline);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].startMs, 2600);
+});
+
+test("generateSrtFromTimeline emits the re-cued captions with no blank lines inside a block", () => {
+  const timeline = [{
+    sceneId: "scene-0001",
+    startMs: 0,
+    endMs: 30_000,
+    text: "제1장. 어떤 제목\n\n1872년, 필리어스 포그 씨는 벌링턴 가든스의 새빌 로 7번지에 살고 있었다. 그는 리폼 클럽 회원이었다."
+  }];
+
+  const srt = generateSrtFromTimeline(timeline);
+  const blocks = srt.split(/\n\n/).filter(b => b.trim());
+
+  // Every block must be exactly: index / timestamp / one text line.
+  // (The file ends with a trailing newline by SRT convention, hence the trim.)
+  for (const b of blocks) {
+    const lines = b.trim().split("\n");
+    assert.equal(lines.length, 3, `malformed SRT block:\n${b}`);
+    assert.match(lines[0], /^\d+$/);
+    assert.match(lines[1], /^\d\d:\d\d:\d\d,\d\d\d --> \d\d:\d\d:\d\d,\d\d\d$/);
+    assert.ok(lines[2].trim().length > 0);
+  }
+  assert.ok(blocks.length > 1);
 });

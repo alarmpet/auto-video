@@ -213,7 +213,22 @@ export function runSleepClassicsAssemble({ workspaceRoot = process.cwd(), book, 
   // 6. Assemble local video.mp4 via ffmpeg (Quick preview fallback), captions burned in
   const videoMp4Path = join(exportDir, "video.mp4");
   const escapedSrtPath = escapeSrtPathForFfmpeg(srtPath);
-  const subtitleFilter = `subtitles='${escapedSrtPath}':force_style='FontName=Malgun Gothic,FontSize=20,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=1,Outline=1'`;
+  // Margins keep the caption inside the title-safe area. libass measures these in script
+  // coordinates (~384 wide), not video pixels, so the values look small: measured on a
+  // 1920x1080 render, MarginV=20 leaves an 86px bottom margin. Captions are now short
+  // enough (<=36 chars) that they never wrap, so the side margins are only a guard rail.
+  const subtitleStyle = [
+    "FontName=Malgun Gothic",
+    "FontSize=22",
+    "PrimaryColour=&HFFFFFF",
+    "OutlineColour=&H000000",
+    "BorderStyle=1",
+    "Outline=1",
+    "MarginL=32",
+    "MarginR=32",
+    "MarginV=20"
+  ].join(",");
+  const subtitleFilter = `subtitles='${escapedSrtPath}':force_style='${subtitleStyle}'`;
 
   let visualMode = "ambient-still";
   try {

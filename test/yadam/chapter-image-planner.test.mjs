@@ -6,7 +6,9 @@ import {
   AMBIENT_STYLE_SUFFIX,
   buildLocalPromptRequest,
   sanitizeImagePrompt,
-  runStaticAmbientChecklist
+  runStaticAmbientChecklist,
+  planFlowRetry,
+  resolveGeneratedImagePath
 } from "../../scripts/lib/yadam/images/chapter-image-planner.mjs";
 
 function scene(sceneId, chunkId, startMs, endMs, text) {
@@ -212,4 +214,105 @@ test("runStaticAmbientChecklist refuses to pass an empty plan", () => {
   const report = runStaticAmbientChecklist({ slots: [], timelineEndMs: 60_000, probe: () => null });
   assert.equal(report.ok, false);
   assert.ok(report.failures.some(f => f.check === "slots_present"));
+});
+
+// ---- Flow retry policy (N-fix) ----
+// The first live run generated only 3 of 52 images. Flow itself worked — the failures
+// were the runner's: a per-slot 60s pacer raises FLOW_RATE_LIMITED carrying the time the
+// slot frees up, and the runner treated that as a permanent failure for the image instead
+// of moving to another account or waiting.
+
+test("planFlowRetry moves to another account slot when one is rate limited", () => {
+  const decision = planFlowRetry({
+    error: { code: "FLOW_RATE_LIMITED", nextAllowedAtMs: 10_000 },
+    triedSlotIds: ["flow-profile"],
+    slotCount: 6,
+    nowMs: 0
+  });
+
+  assert.equal(decision.action, "other-slot");
+});
+
+test("planFlowRetry waits for the EARLIEST free slot once every account is rate limited", () => {
+  // Every slot reports its own release time. Waiting on the last one tried (the latest)
+  // wastes minutes when another account frees up sooner.
+  const decision = planFlowRetry({
+    error: { code: "FLOW_RATE_LIMITED", nextAllowedAtMs: 90_000 },
+    releaseTimesMs: [90_000, 45_000, 60_000],
+    triedSlotIds: ["a", "b", "c"],
+    slotCount: 3,
+    nowMs: 15_000
+  });
+
+  assert.equal(decision.action, "wait");
+  assert.equal(decision.waitMs, 30_000, "45s release minus 15s now — the soonest slot");
+});
+
+test("planFlowRetry caps how long it will block on a cooldown", () => {
+  const decision = planFlowRetry({
+    error: { code: "FLOW_RATE_LIMITED", nextAllowedAtMs: 60 * 60_000 },
+    releaseTimesMs: [60 * 60_000],
+    triedSlotIds: ["a"],
+    slotCount: 1,
+    nowMs: 0,
+    maxWaitMs: 120_000
+  });
+
+  assert.equal(decision.action, "give-up", "an hour-long cooldown is not worth blocking on");
+});
+
+test("planFlowRetry tolerates the multi-minute cooldowns a 6-account rotation actually produces", () => {
+  // Measured live: hitting all six slots in seconds puts every one ~3 minutes out. A 150s
+  // cap made all 49 remaining images give up instantly.
+  const decision = planFlowRetry({
+    error: { code: "FLOW_RATE_LIMITED", nextAllowedAtMs: 200_000 },
+    releaseTimesMs: [200_000, 195_000],
+    triedSlotIds: ["a", "b"],
+    slotCount: 2,
+    nowMs: 0
+  });
+
+  assert.equal(decision.action, "wait");
+  assert.equal(decision.waitMs, 195_000);
+});
+
+test("planFlowRetry retries a hard failure on a different slot, then gives up", () => {
+  const first = planFlowRetry({
+    error: { code: "FLOW_BRIDGE_EXIT_1" },
+    triedSlotIds: ["a"],
+    slotCount: 3,
+    nowMs: 0
+  });
+  assert.equal(first.action, "other-slot");
+
+  const last = planFlowRetry({
+    error: { code: "FLOW_BRIDGE_EXIT_1" },
+    triedSlotIds: ["a", "b", "c"],
+    slotCount: 3,
+    nowMs: 0
+  });
+  assert.equal(last.action, "give-up", "every slot has been tried");
+});
+
+test("planFlowRetry never blocks when a rate limit carries no release time", () => {
+  const decision = planFlowRetry({
+    error: { code: "FLOW_RATE_LIMITED" },
+    triedSlotIds: ["a"],
+    slotCount: 1,
+    nowMs: 0
+  });
+  assert.equal(decision.action, "give-up");
+});
+
+// The provider returns a job-relative outputPath ("assets/images/img-0001.png"). Storing it
+// verbatim made existsSync fail from the process cwd, so images that had really been
+// generated were reported missing by the QA gate and ignored by assembly.
+test("resolveGeneratedImagePath anchors a relative provider path to the job directory", () => {
+  const abs = resolveGeneratedImagePath("C:/jobs/book-1", "assets/images/img-0001.png");
+  assert.match(abs.split("\\").join("/"), /^C:\/jobs\/book-1\/assets\/images\/img-0001\.png$/);
+});
+
+test("resolveGeneratedImagePath leaves an absolute provider path alone", () => {
+  const abs = resolveGeneratedImagePath("C:/jobs/book-1", "D:/elsewhere/img.png");
+  assert.equal(abs.split("\\").join("/"), "D:/elsewhere/img.png");
 });
