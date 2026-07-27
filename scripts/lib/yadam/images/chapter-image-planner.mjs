@@ -507,3 +507,29 @@ export function buildPromptCacheKey({
     .digest("hex")
     .slice(0, 16);
 }
+
+/**
+ * Parses `ffprobe -show_entries stream=... -of json` for an image.
+ *
+ * Positional parsing is a trap: ffprobe emits fields in its own order, so asking for
+ * width,height,codec_name returns codec_name first. Reading by index gave width=NaN and
+ * format="768", which failed the format and resolution checks for 45 perfectly good
+ * images. Flow also returns JPEG bytes under a .png filename, which ffprobe reports as
+ * mjpeg — normalised here so the format gate sees "jpg".
+ */
+export function parseFfprobeImageInfo(json) {
+  let stream;
+  try {
+    stream = JSON.parse(String(json || "")).streams?.[0];
+  } catch {
+    return null;
+  }
+  if (!stream) return null;
+
+  const codec = String(stream.codec_name || "").toLowerCase();
+  const format = codec === "mjpeg" ? "jpg" : codec;
+  const width = Number(stream.width) || 0;
+  const height = Number(stream.height) || 0;
+  if (!width || !height || !format) return null;
+  return { width, height, format };
+}

@@ -15,7 +15,8 @@ import {
   enforceSilhouetteAnchors,
   charactersInSlot,
   PROMPT_RECIPE_VERSION,
-  buildPromptCacheKey
+  buildPromptCacheKey,
+  parseFfprobeImageInfo
 } from "../../scripts/lib/yadam/images/chapter-image-planner.mjs";
 
 function scene(sceneId, chunkId, startMs, endMs, text) {
@@ -585,4 +586,35 @@ test("enforceSilhouetteAnchors leaves an already-scaled prompt alone", () => {
   const outline = "a tall figure in a long dark frock coat";
   const scene = `a London street at dusk, tiny and far away, ${outline} seen from behind`;
   assert.equal(enforceSilhouetteAnchors(scene, [outline]), scene);
+});
+
+// ffprobe prints fields in ITS OWN order, not the order they were requested: asking for
+// width,height,codec_name yields codec_name first. Parsing by position therefore read
+// width=NaN and format="768", failing format + min_resolution for all 45 images that were
+// in fact fine.
+test("parseFfprobeImageInfo reads fields by name, not by position", () => {
+  const info = parseFfprobeImageInfo(JSON.stringify({
+    streams: [{ codec_name: "mjpeg", width: 1376, height: 768 }]
+  }));
+
+  assert.equal(info.width, 1376);
+  assert.equal(info.height, 768);
+  assert.equal(info.format, "jpg", "mjpeg is how ffprobe reports a JPEG still");
+});
+
+test("parseFfprobeImageInfo normalises png and returns null for unusable output", () => {
+  const png = parseFfprobeImageInfo(JSON.stringify({ streams: [{ codec_name: "png", width: 1920, height: 1080 }] }));
+  assert.deepEqual(png, { width: 1920, height: 1080, format: "png" });
+
+  assert.equal(parseFfprobeImageInfo("not json"), null);
+  assert.equal(parseFfprobeImageInfo(JSON.stringify({ streams: [] })), null);
+});
+
+test("a 1376x768 Flow render passes the resolution gate", () => {
+  const report = runStaticAmbientChecklist({
+    slots: [{ slotId: "img-0001", startMs: 0, endMs: 60_000, imagePath: "/a/1.png" }],
+    timelineEndMs: 60_000,
+    probe: () => ({ width: 1376, height: 768, format: "jpg" })
+  });
+  assert.equal(report.ok, true, JSON.stringify(report.failures));
 });

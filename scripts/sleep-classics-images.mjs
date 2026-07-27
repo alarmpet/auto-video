@@ -35,6 +35,7 @@ import {
   enforceSilhouetteAnchors,
   charactersInSlot,
   buildPromptCacheKey,
+  parseFfprobeImageInfo,
   DEFAULT_IMAGE_HOLD_SECONDS
 } from "./lib/yadam/images/chapter-image-planner.mjs";
 import { createGoogleFlowImageProvider } from "./lib/providers/google-flow/index.mjs";
@@ -91,12 +92,10 @@ function probeImage(path) {
   if (!existsSync(path)) return null;
   try {
     const out = execSync(
-      `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of default=noprint_wrappers=1:nokey=1 "${path}"`,
+      `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,codec_name -of json "${path}"`,
       { encoding: "utf8" }
-    ).trim().split(/\s+/);
-    const codec = String(out[2] || "").toLowerCase();
-    const format = codec === "mjpeg" ? "jpg" : codec;
-    return { width: Number(out[0]) || 0, height: Number(out[1]) || 0, format };
+    );
+    return parseFfprobeImageInfo(out);
   } catch {
     return null;
   }
