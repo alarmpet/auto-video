@@ -8,7 +8,12 @@ import {
   sanitizeImagePrompt,
   runStaticAmbientChecklist,
   planFlowRetry,
-  resolveGeneratedImagePath
+  resolveGeneratedImagePath,
+  planImageReuse,
+  assignSilhouetteProfiles,
+  buildStyleSuffix,
+  enforceSilhouetteAnchors,
+  charactersInSlot
 } from "../../scripts/lib/yadam/images/chapter-image-planner.mjs";
 
 function scene(sceneId, chunkId, startMs, endMs, text) {
@@ -315,4 +320,206 @@ test("resolveGeneratedImagePath anchors a relative provider path to the job dire
 test("resolveGeneratedImagePath leaves an absolute provider path alone", () => {
   const abs = resolveGeneratedImagePath("C:/jobs/book-1", "D:/elsewhere/img.png");
   assert.equal(abs.split("\\").join("/"), "D:/elsewhere/img.png");
+});
+
+// ---- prompt diversity (operator feedback) ----
+// The first 52 prompts for a book that circles the globe — London, Suez, Bombay, an Indian
+// jungle, Hong Kong, Yokohama, San Francisco, the prairie, New York — came out as
+// "dimly lit Victorian study" over and over: night in 52/52, "dimly" in 27, "Victorian"
+// in 21. The style tail was forcing nighttime onto every scene and the model was given no
+// idea where in the world the chapter was.
+
+test("AMBIENT_STYLE_SUFFIX does not force a time of day onto every image", () => {
+  assert.ok(!/night/i.test(AMBIENT_STYLE_SUFFIX), `style tail still forces night: ${AMBIENT_STYLE_SUFFIX}`);
+  // The sleep-appropriate part must stay.
+  assert.match(AMBIENT_STYLE_SUFFIX, /muted low-contrast/);
+  assert.match(AMBIENT_STYLE_SUFFIX, /no people/);
+  assert.match(AMBIENT_STYLE_SUFFIX, /no text/);
+});
+
+test("buildLocalPromptRequest passes the chapter title so the model knows where it is", () => {
+  const req = buildLocalPromptRequest({
+    excerpt: "그는 조용히 고개를 끄덕였다.",
+    chapterTitle: "CHAPTER XIII. IN WHICH PASSEPARTOUT RECEIVES A NEW PROOF",
+    bookTitle: "80일간의 세계 일주"
+  });
+
+  assert.ok(req.prompt.includes("PASSEPARTOUT RECEIVES A NEW PROOF"));
+  assert.ok(req.prompt.includes("80일간의 세계 일주"));
+});
+
+test("buildLocalPromptRequest tells the model to name the place and vary the setting", () => {
+  const req = buildLocalPromptRequest({ excerpt: "…", previousPrompt: "a dimly lit Victorian study at night" });
+
+  assert.match(req.system, /place|location|geograph/i, "must ask for a specific place");
+  assert.ok(/vary|differ|repeat/i.test(req.system + req.prompt), "must discourage repeating the previous setting");
+  assert.ok(req.prompt.includes("a dimly lit Victorian study at night"), "the previous setting must be shown to avoid");
+});
+
+test("buildLocalPromptRequest still works with no chapter context", () => {
+  const req = buildLocalPromptRequest({ excerpt: "조용한 밤입니다." });
+  assert.ok(req.prompt.includes("조용한 밤입니다."));
+  assert.equal(req.options.temperature, 0);
+});
+
+test("sanitizeImagePrompt keeps a daytime setting instead of overriding it with night", () => {
+  const cleaned = sanitizeImagePrompt("a sunlit Bombay harbour at midday with fishing boats");
+  assert.ok(/midday|sunlit/i.test(cleaned), `daytime detail was lost: ${cleaned}`);
+  assert.ok(!/nighttime mood/i.test(cleaned), `night was forced back on: ${cleaned}`);
+});
+
+test("a rewritten prompt invalidates the image that was generated from the old one", () => {
+  // Prompts were regenerated after the diversity fix, but the runner kept each slot's
+  // existing imagePath — so slots would have shipped a picture of a dimly lit study under
+  // a prompt that now describes the Suez Canal at midday.
+  const decision = planImageReuse({
+    slot: { slotId: "img-0001", prompt: "the Suez Canal at midday", promptHash: "new" },
+    prior: { slotId: "img-0001", prompt: "a dimly lit Victorian study", promptHash: "old", imagePath: "/a/img-0001.png" }
+  });
+
+  assert.equal(decision.keepImage, false);
+  assert.equal(decision.imagePath, null);
+});
+
+test("an unchanged prompt keeps its image so a partial Flow run resumes", () => {
+  const decision = planImageReuse({
+    slot: { slotId: "img-0001", prompt: "the Suez Canal at midday", promptHash: "same" },
+    prior: { slotId: "img-0001", prompt: "the Suez Canal at midday", promptHash: "same", imagePath: "/a/img-0001.png" }
+  });
+
+  assert.equal(decision.keepImage, true);
+  assert.equal(decision.imagePath, "/a/img-0001.png");
+});
+
+test("planImageReuse handles a slot with no prior run", () => {
+  const decision = planImageReuse({ slot: { slotId: "img-0009", promptHash: "x" }, prior: null });
+  assert.equal(decision.keepImage, false);
+  assert.equal(decision.imagePath, null);
+});
+
+// ---- silhouettes with fixed outlines (operator decision: option B) ----
+// Faces are never rendered, so identity reduces to OUTLINE: height, coat length, headwear,
+// what they carry. Those are describable in text, so each recurring character gets a fixed
+// deterministic outline that is re-injected into every prompt they appear in — the same
+// trick differentiation-allocator uses for the creative profiles.
+
+test("assignSilhouetteProfiles gives each character a distinct, stable outline", () => {
+  const chars = [{ characterId: "fogg" }, { characterId: "passepartout" }, { characterId: "fix" }];
+
+  const a = assignSilhouetteProfiles({ characters: chars });
+  const b = assignSilhouetteProfiles({ characters: chars });
+
+  assert.deepEqual(a, b, "assignment must be deterministic across runs");
+  assert.equal(Object.keys(a).length, 3);
+  const outlines = Object.values(a);
+  assert.equal(new Set(outlines).size, 3, "no two characters may share an outline");
+  for (const o of outlines) {
+    assert.ok(o.length > 0);
+    assert.ok(!/face|portrait/i.test(o), `an outline must not describe a face: ${o}`);
+  }
+});
+
+test("assignSilhouetteProfiles stays stable when a new character joins later", () => {
+  const before = assignSilhouetteProfiles({ characters: [{ characterId: "fogg" }, { characterId: "fix" }] });
+  const after = assignSilhouetteProfiles({
+    characters: [{ characterId: "fogg" }, { characterId: "fix" }, { characterId: "aouda" }]
+  });
+
+  assert.equal(after.fogg, before.fogg, "an existing character's outline must not shift");
+  assert.equal(after.fix, before.fix);
+});
+
+test("buildStyleSuffix forbids people entirely, or restricts them to distant silhouettes", () => {
+  const none = buildStyleSuffix({ allowSilhouettes: false });
+  assert.match(none, /no people/);
+
+  const sil = buildStyleSuffix({ allowSilhouettes: true });
+  assert.ok(!/no people/.test(sil), "silhouettes are allowed in this mode");
+  assert.match(sil, /silhouette/i);
+  assert.match(sil, /no faces/i, "faces stay forbidden even when figures are allowed");
+  assert.match(sil, /distant|far/i, "figures must stay small in frame for a sleep format");
+});
+
+test("sanitizeImagePrompt keeps silhouettes when they are allowed but still strips faces", () => {
+  const cleaned = sanitizeImagePrompt(
+    "two distant silhouettes on a ship deck, a close-up portrait of a man's face at dawn",
+    { allowSilhouettes: true }
+  );
+
+  assert.match(cleaned, /silhouette/i, "silhouettes must survive");
+  assert.ok(!/portrait|face/i.test(cleaned.replace(buildStyleSuffix({ allowSilhouettes: true }), "")), cleaned);
+});
+
+test("sanitizeImagePrompt still removes every figure when silhouettes are off", () => {
+  const cleaned = sanitizeImagePrompt("a man walking through a moonlit garden", { allowSilhouettes: false });
+  const described = cleaned.replace(`, ${buildStyleSuffix({ allowSilhouettes: false })}`, "");
+  assert.ok(!/\bman\b/i.test(described), described);
+});
+
+test("enforceSilhouetteAnchors re-injects an outline the model dropped", () => {
+  const out = enforceSilhouetteAnchors(
+    "a foggy London street at dusk, gas lamps glowing",
+    ["a tall figure in a long dark frock coat and top hat"]
+  );
+
+  assert.ok(out.includes("long dark frock coat"), out);
+  assert.ok(out.startsWith("a foggy London street at dusk"), "the scene stays the subject");
+});
+
+test("enforceSilhouetteAnchors does not duplicate an outline the model already used", () => {
+  const anchor = "a tall figure in a long dark frock coat and top hat";
+  const out = enforceSilhouetteAnchors(`a quiet platform with ${anchor} waiting`, [anchor]);
+  assert.equal(out.split("frock coat").length - 1, 1);
+});
+
+test("enforceSilhouetteAnchors is a no-op with no characters in the slot", () => {
+  const scene = "an empty desert at noon";
+  assert.equal(enforceSilhouetteAnchors(scene, []), scene);
+});
+
+test("charactersInSlot reports who is speaking during a slot's window", () => {
+  const timeline = [
+    { startMs: 0, endMs: 5000, speaker: "narrator", speakerNameKo: "나레이션" },
+    { startMs: 5000, endMs: 9000, speaker: "fogg", speakerNameKo: "필리어스 포그" },
+    { startMs: 9000, endMs: 12000, speaker: "fix", speakerNameKo: "픽스" },
+    { startMs: 20000, endMs: 25000, speaker: "passepartout", speakerNameKo: "파스파르투" }
+  ];
+
+  const who = charactersInSlot({ timeline, startMs: 4000, endMs: 13000 });
+  assert.deepEqual(who, ["fogg", "fix"]);
+  assert.deepEqual(charactersInSlot({ timeline, startMs: 0, endMs: 4000 }), [], "narration-only slots have nobody");
+});
+
+test("assignSilhouetteProfiles respects gender so a Victorian gentleman is not given a shawl", () => {
+  const profiles = assignSilhouetteProfiles({
+    characters: [
+      { characterId: "fogg", gender: "male" },
+      { characterId: "aouda", gender: "female" }
+    ]
+  });
+
+  assert.ok(!/shawl|chima/i.test(profiles.fogg), `male outline picked up a female garment: ${profiles.fogg}`);
+  assert.ok(profiles.aouda.length > 0);
+  assert.notEqual(profiles.fogg, profiles.aouda);
+});
+
+test("assignSilhouetteProfiles keeps outlines distinct within a large single-gender cast", () => {
+  const characters = Array.from({ length: 8 }, (_, i) => ({ characterId: `c${i}`, gender: "male" }));
+  const profiles = assignSilhouetteProfiles({ characters });
+
+  const outlines = Object.values(profiles);
+  assert.equal(outlines.length, 8);
+  assert.equal(new Set(outlines).size, 8, "eight men must still get eight different outlines");
+});
+
+test("buildLocalPromptRequest actually hands the silhouette outlines to the model", () => {
+  // The hints were computed but left out of the prompt template, so the model never saw
+  // them and the outlines only appeared because enforceSilhouetteAnchors bolted them on.
+  const req = buildLocalPromptRequest({
+    excerpt: "그들은 항구에 도착했다.",
+    silhouetteHints: [{ name: "포그", outline: "a tall figure in a long dark frock coat and a top hat carrying a walking cane" }]
+  });
+
+  assert.ok(req.prompt.includes("a tall figure in a long dark frock coat"), req.prompt);
+  assert.match(req.system, /silhouette/i);
 });

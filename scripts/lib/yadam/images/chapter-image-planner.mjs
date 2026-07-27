@@ -16,16 +16,26 @@
  */
 
 import { join, isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
 
 /** How long one image is held on screen. Low-stimulus pacing for sleep viewing. */
 export const DEFAULT_IMAGE_HOLD_SECONDS = 150;
 
-/** Shared, deterministic tail appended to every generated prompt. */
-export const AMBIENT_STYLE_SUFFIX =
-  "cinematic, soft focus, muted low-contrast palette, gentle grain, calm nighttime mood, no people, no text, 16:9";
+/**
+ * Shared, deterministic tail appended to every generated prompt.
+ *
+ * It carries the sleep-appropriate LOOK (soft, muted, low contrast) but deliberately no
+ * time of day. An earlier version ended with "calm nighttime mood", and combined with the
+ * sleep framing in the system prompt it turned a book that circles the globe into 52
+ * variations of a dimly lit Victorian study — night appeared in 52 prompts out of 52.
+ * Time of day, season and weather must follow the chapter, not the channel.
+ */
+export const AMBIENT_STYLE_SUFFIX = "cinematic, soft focus, muted low-contrast palette, gentle grain, no people, no text, 16:9";
 
 /** Words that would put a person or lettering in frame; stripped before the prompt ships. */
 const PEOPLE_TERMS = /\b(a |an |the )?(man|woman|men|women|boy|girl|child|children|person|people|crowd|figure|figures|portrait|face|faces|hands?|silhouettes?)\b/gi;
+/** Face-level detail stays forbidden even when distant silhouettes are allowed. */
+const FACE_TERMS = /\b(face|faces|facial|portrait|close-?up|headshot|eyes|expression)\b/i;
 const CHATTER_PREFIX = /^(here('s| is)( the)?( image)?( prompt)?|image prompt|prompt|sure[,!]?|certainly[,!]?)\s*[:\-]?\s*/i;
 const CHATTER_SUFFIX = /\n\s*(hope this helps|let me know|i hope)[\s\S]*$/i;
 
@@ -98,20 +108,48 @@ export function planChapterImageSlots({
  * It is told to describe the *air* of the scene — setting, time of day, weather, props —
  * and explicitly not to narrate the plot or place anyone in frame.
  */
-export function buildLocalPromptRequest({ excerpt, model = "gemma4:12b" }) {
+export function buildLocalPromptRequest({
+  excerpt,
+  model = "gemma4:12b",
+  chapterTitle = null,
+  bookTitle = null,
+  previousPrompt = null,
+  silhouetteHints = []
+}) {
   const system = [
-    "You write image prompts for a sleep audiobook's background visuals.",
-    "Read the Korean excerpt and describe ONLY the setting: place, time of day, weather, season, light, and objects.",
-    "Absolute rules: no people, no faces, no text, no lettering, no logos, no brand names.",
-    "Do not summarise the plot. Describe the atmosphere of the place as a still photograph would.",
+    "You write image prompts for the background visuals of an audiobook.",
+    "Read the excerpt and name the SPECIFIC PLACE it happens in: the geography, the building or vehicle, the landscape, the weather, the season and the time of day.",
+    "Be concrete and varied. A harbour, a desert, a jungle, a moving train, a ship's deck, a mountain pass and a city street are all different pictures — do not fall back on a generic interior.",
+    "Take the time of day from the text. Do not make everything night.",
+    silhouetteHints.length > 0
+      ? "Distant back-facing silhouettes are allowed and must stay small in the frame. Never show a face, never bring a figure close to the camera."
+      : "Absolute rules: no people, no faces, no text, no lettering, no logos, no brand names.",
+    "Do not summarise the plot. Describe the place itself as a still photograph would.",
     "Answer with ONE English phrase of 10-30 words. No preamble, no quotes, no explanation."
   ].join(" ");
+
+  // Dialogue-heavy excerpts carry almost no scenery, so without the chapter heading the
+  // model has nothing to place the scene with and defaults to a study with a lamp.
+  const context = [
+    bookTitle ? `Work: ${bookTitle}` : null,
+    chapterTitle ? `Chapter: ${chapterTitle}` : null
+  ].filter(Boolean).join("\n");
+
+  // Naming the exact outline keeps a recurring character recognisable from one image to
+  // the next; a silhouette carries nothing else to recognise them by.
+  const figures = silhouetteHints.length > 0
+    ? `\n\nFigures that may appear, seen from behind and far away — describe them with EXACTLY these words:\n${silhouetteHints.map(h => `- ${h.outline}`).join("\n")}`
+    : "";
+
+  const avoid = previousPrompt
+    ? `\n\nThe previous image was: ${previousPrompt}\nThis one must be a visibly different place — vary the setting, the time of day or the landscape.`
+    : "";
 
   return {
     model,
     system,
-    prompt: `Korean excerpt:\n${String(excerpt || "").trim()}\n\nEnglish image prompt:`,
-    // Deterministic: identical excerpts must always produce identical prompts.
+    prompt: `${context ? context + "\n\n" : ""}Korean excerpt:\n${String(excerpt || "").trim()}${figures}${avoid}\n\nEnglish image prompt:`,
+    // Deterministic: identical inputs must always produce identical prompts.
     options: { temperature: 0, seed: 42, num_predict: 120 }
   };
 }
@@ -120,7 +158,7 @@ export function buildLocalPromptRequest({ excerpt, model = "gemma4:12b" }) {
  * Cleans one raw model response into a shippable prompt, or returns null if it cannot be
  * salvaged. Local model output is never trusted as-is.
  */
-export function sanitizeImagePrompt(raw) {
+export function sanitizeImagePrompt(raw, { allowSilhouettes = false } = {}) {
   let text = String(raw ?? "").trim();
   if (!text) return null;
 
@@ -129,23 +167,33 @@ export function sanitizeImagePrompt(raw) {
   text = text.replace(CHATTER_PREFIX, "");
   text = text.replace(/["“”'`]/g, "");
 
-  // The style tail is appended below; drop any copy the model echoed back.
-  text = text.replace(AMBIENT_STYLE_SUFFIX, "");
+  // The style tail is appended below; drop any copy the model echoed back (either variant).
+  const suffix = buildStyleSuffix({ allowSilhouettes });
+  text = text.replace(suffix, "").replace(AMBIENT_STYLE_SUFFIX, "");
 
-  // Backgrounds only — strip anyone the model slipped in rather than sending it to Flow.
-  text = text.replace(PEOPLE_TERMS, "");
+  if (allowSilhouettes) {
+    // Figures are welcome; faces are not. Drop the whole clause rather than the noun, so
+    // "a close-up portrait of a man's face" does not decay into "a close-up of a".
+    text = text
+      .split(",")
+      .filter(clause => !FACE_TERMS.test(clause))
+      .join(",");
+  } else {
+    // Backgrounds only — strip anyone the model slipped in rather than sending it to Flow.
+    text = text.replace(PEOPLE_TERMS, "");
+  }
 
   text = text.replace(/\s+/g, " ").replace(/\s*,\s*,+/g, ",").replace(/^[\s,.-]+|[\s,.-]+$/g, "");
   // Removing a subject can leave the sentence starting on a dangling connective.
   text = text.replace(/^(and|or|with|of|by|between)\s+/i, "").trim();
   if (text.length < MIN_PROMPT_CHARS) return null;
 
-  const budget = MAX_PROMPT_CHARS - AMBIENT_STYLE_SUFFIX.length - 2;
+  const budget = MAX_PROMPT_CHARS - suffix.length - 2;
   if (text.length > budget) {
     text = text.slice(0, budget).replace(/[\s,]+\S*$/, "");
   }
 
-  return `${text}, ${AMBIENT_STYLE_SUFFIX}`;
+  return `${text}, ${suffix}`;
 }
 
 /** Minimum acceptable render size for a 16:9 background still. */
@@ -285,4 +333,139 @@ export function resolveGeneratedImagePath(jobDir, outputPath) {
   if (!p) return null;
   if (isAbsolute(p) || /^[a-zA-Z]:[\/]/.test(p)) return p;
   return join(jobDir, p);
+}
+
+/**
+ * Whether a slot may keep the image a previous run generated.
+ *
+ * An image belongs to the prompt it was rendered from. When prompts were regenerated
+ * after the diversity fix, the runner kept every existing imagePath — so a slot whose
+ * prompt now described the Suez Canal at midday would still have shipped a picture of a
+ * dimly lit Victorian study. The image survives only if the prompt is byte-identical.
+ */
+export function planImageReuse({ slot, prior }) {
+  const keepImage = Boolean(
+    prior?.imagePath &&
+    prior.prompt &&
+    slot?.prompt &&
+    prior.prompt === slot.prompt
+  );
+  return { keepImage, imagePath: keepImage ? prior.imagePath : null };
+}
+
+// ---------------------------------------------------------------- silhouettes
+
+/**
+ * Outline vocabulary for background figures.
+ *
+ * A silhouette shows height, garment length, headwear and what is carried — nothing else.
+ * So "character consistency" here means keeping those four constant, which plain text can
+ * do. This is the same idea as differentiation-allocator's disjoint axis pools, but
+ * period-neutral: that module's wardrobe is hanbok-specific for the creative profiles.
+ */
+const SILHOUETTE_BUILDS = ["a tall", "a short, stocky", "a lean", "a broad-shouldered", "a slight", "an upright"];
+const SILHOUETTE_GARMENTS = {
+  male: [
+    "in a long dark frock coat",
+    "in a short belted jacket",
+    "in a hooded travelling cloak",
+    "in a long loose overcoat",
+    "in a fitted uniform coat",
+    "in a caped greatcoat"
+  ],
+  female: [
+    "in a long full skirt and fitted bodice",
+    "in a draped shawl over a long dress",
+    "in a hooded cloak over a long skirt",
+    "in a long belted coat-dress",
+    "in a wrapped sari",
+    "in a travelling cape over a long gown"
+  ]
+};
+const SILHOUETTE_HEADWEAR = {
+  male: ["and a top hat", "and a round cap", "and a wide-brimmed hat", "and a wrapped headcloth", "bare-headed", "and a peaked cap"],
+  female: ["and a bonnet", "and a wide-brimmed sun hat", "with a veil over the hair", "bare-headed", "and a headscarf", "with hair pinned up"]
+};
+const SILHOUETTE_CARRY = ["carrying a walking cane", "carrying a carpet bag", "carrying a lantern", "with a satchel over one shoulder", "empty-handed", "carrying a rolled bundle"];
+
+function stableIndex(seed, length) {
+  const h = createHash("sha256").update(String(seed), "utf8").digest();
+  return h.readUInt32BE(0) % length;
+}
+
+/**
+ * Assigns each character one fixed outline, derived from its own id so the result is
+ * stable no matter who else is in the cast — adding a character later must not reshuffle
+ * everyone else's silhouette.
+ */
+export function assignSilhouetteProfiles({ characters = [] }) {
+  const profiles = {};
+  const used = new Set();
+
+  for (const c of characters) {
+    const id = c?.characterId;
+    if (!id || id === "narrator" || id === "unknown") continue;
+    // Period silhouettes read very differently by gender; a frock coat on a woman or a
+    // shawl on a Victorian gentleman is the kind of detail an outline actually shows.
+    const gender = String(c?.gender || "male").toLowerCase() === "female" ? "female" : "male";
+
+    // Walk deterministically from the id's own slot until an unused combination is found,
+    // so two characters can never end up with the same outline.
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const seed = `${id}#${attempt}`;
+      const garments = SILHOUETTE_GARMENTS[gender];
+      const headwear = SILHOUETTE_HEADWEAR[gender];
+      const outline = [
+        SILHOUETTE_BUILDS[stableIndex(`${seed}:build`, SILHOUETTE_BUILDS.length)],
+        "figure",
+        garments[stableIndex(`${seed}:garment`, garments.length)],
+        headwear[stableIndex(`${seed}:head`, headwear.length)],
+        SILHOUETTE_CARRY[stableIndex(`${seed}:carry`, SILHOUETTE_CARRY.length)]
+      ].join(" ");
+      if (!used.has(outline)) {
+        used.add(outline);
+        profiles[id] = outline;
+        break;
+      }
+    }
+  }
+
+  return profiles;
+}
+
+/**
+ * The style tail. With silhouettes off it forbids people outright; with them on it allows
+ * only distant, back-facing figures and still forbids faces — a sleep format cannot afford
+ * a large, detailed person holding the viewer's attention.
+ */
+export function buildStyleSuffix({ allowSilhouettes = false } = {}) {
+  const base = "cinematic, soft focus, muted low-contrast palette, gentle grain";
+  return allowSilhouettes
+    ? `${base}, distant back-facing silhouettes only, small in frame, no faces, no text, 16:9`
+    : `${base}, no people, no text, 16:9`;
+}
+
+/** Which characters speak during a slot's window. Narration-only slots return []. */
+export function charactersInSlot({ timeline, startMs, endMs }) {
+  const seen = [];
+  for (const item of Array.isArray(timeline) ? timeline : []) {
+    if ((item.endMs || 0) <= startMs || (item.startMs || 0) >= endMs) continue;
+    const id = item.speaker;
+    if (!id || id === "narrator" || id === "unknown") continue;
+    if (!seen.includes(id)) seen.push(id);
+  }
+  return seen;
+}
+
+/**
+ * Re-injects outlines the model left out.
+ *
+ * The scene stays the subject — anchors are appended, never prepended — so a slot with
+ * characters is still a picture of a place that happens to have figures in it.
+ */
+export function enforceSilhouetteAnchors(prompt, outlines = []) {
+  let text = String(prompt || "");
+  const missing = outlines.filter(o => o && !text.toLowerCase().includes(o.toLowerCase()));
+  if (missing.length === 0) return text;
+  return `${text.replace(/[\s,]+$/, "")}, with ${missing.join(", and ")} seen from behind in the distance`;
 }

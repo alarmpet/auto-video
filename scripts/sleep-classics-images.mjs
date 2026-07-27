@@ -29,6 +29,11 @@ import {
   runStaticAmbientChecklist,
   planFlowRetry,
   resolveGeneratedImagePath,
+  planImageReuse,
+  assignSilhouetteProfiles,
+  buildStyleSuffix,
+  enforceSilhouetteAnchors,
+  charactersInSlot,
   DEFAULT_IMAGE_HOLD_SECONDS
 } from "./lib/yadam/images/chapter-image-planner.mjs";
 import { createGoogleFlowImageProvider } from "./lib/providers/google-flow/index.mjs";
@@ -39,7 +44,7 @@ const ROOT = resolve(__dirname, "..");
 
 function parseArgs() {
   const args = process.argv.slice(2);
-  const out = { book: "gutenberg-1342", minutes: 120, part: 1, phase: null, holdSeconds: DEFAULT_IMAGE_HOLD_SECONDS, only: null };
+  const out = { book: "gutenberg-1342", minutes: 120, part: 1, phase: null, holdSeconds: DEFAULT_IMAGE_HOLD_SECONDS, only: null, silhouettes: null };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--book" && args[i + 1]) out.book = args[++i];
     else if (args[i] === "--minutes" && args[i + 1]) out.minutes = parseInt(args[++i], 10);
@@ -47,6 +52,8 @@ function parseArgs() {
     else if (args[i] === "--hold" && args[i + 1]) out.holdSeconds = parseInt(args[++i], 10);
     // Regenerate just these slots (comma separated), e.g. --only img-0003,img-0007
     else if (args[i] === "--only" && args[i + 1]) out.only = args[++i].split(",").map(s => s.trim()).filter(Boolean);
+    else if (args[i] === "--silhouettes") out.silhouettes = true;
+    else if (args[i] === "--no-silhouettes") out.silhouettes = false;
     else if (args[i] === "--prompts") out.phase = "prompts";
     else if (args[i] === "--generate") out.phase = "generate";
   }
@@ -61,6 +68,19 @@ function loadHostConfigSync(workspaceRoot) {
   const p = join(workspaceRoot, "config/host.local.json");
   if (!existsSync(p)) return {};
   try { return JSON.parse(readFileSync(p, "utf8")); } catch { return {}; }
+}
+
+/** Book title from the compiled catalogue, used to give the prompt writer its bearings. */
+function resolveBookTitle(workspaceRoot, bookId) {
+  for (const rel of ["data/sleep-classics/catalog.index.json", "data/sleep-classics/catalog-pack.json"]) {
+    const p = join(workspaceRoot, rel);
+    if (!existsSync(p)) continue;
+    try {
+      const entry = (JSON.parse(readFileSync(p, "utf8")).books || []).find(b => b.bookId === bookId);
+      if (entry) return entry.titleKo || entry.titleEn || null;
+    } catch {}
+  }
+  return null;
 }
 
 const excerptHash = text => createHash("sha256").update(String(text), "utf8").digest("hex").slice(0, 16);
@@ -84,7 +104,7 @@ function probeImage(path) {
 // ---------------------------------------------------------------- phase: prompts
 
 export async function writeChapterImagePrompts({
-  workspaceRoot = ROOT, book, minutes, part, holdSeconds = DEFAULT_IMAGE_HOLD_SECONDS, fetchImpl = fetch
+  workspaceRoot = ROOT, book, minutes, part, holdSeconds = DEFAULT_IMAGE_HOLD_SECONDS, fetchImpl = fetch, silhouettes = null
 }) {
   const jobDir = jobDirFor({ workspaceRoot, book, minutes, part });
   const timelinePath = join(jobDir, "audio-timeline.json");
@@ -98,6 +118,34 @@ export async function writeChapterImagePrompts({
 
   const timeline = JSON.parse(readFileSync(timelinePath, "utf8"));
   const slots = planChapterImageSlots({ timeline, imageHoldSeconds: holdSeconds });
+
+  // Chapter headings are the only reliable signal of WHERE a chapter happens: a
+  // dialogue-heavy excerpt carries no scenery, and without this the model produced 52
+  // variations of the same dimly lit study for a book that circles the globe.
+  const chapterTitles = (() => {
+    const p = join(jobDir, "chapter-map.json");
+    if (!existsSync(p)) return new Map();
+    try {
+      const chunks = JSON.parse(readFileSync(p, "utf8")).chunks || [];
+      return new Map(chunks.map(c => [c.chunkId, c.title || null]));
+    } catch { return new Map(); }
+  })();
+  const bookTitle = resolveBookTitle(workspaceRoot, book);
+
+  // Distant back-facing silhouettes, off by default. A silhouette shows only an outline,
+  // so identity is held by a fixed per-character description rather than by reference
+  // images — see assignSilhouetteProfiles.
+  const allowSilhouettes = silhouettes ?? Boolean(hostConfig?.sleepClassics?.images?.silhouettes);
+  const speakerMap = (() => {
+    const p = join(jobDir, "speaker-map.json");
+    if (!existsSync(p)) return { characters: [] };
+    try { return JSON.parse(readFileSync(p, "utf8")); } catch { return { characters: [] }; }
+  })();
+  const silhouetteProfiles = allowSilhouettes ? assignSilhouetteProfiles({ characters: speakerMap.characters || [] }) : {};
+  const characterNames = new Map((speakerMap.characters || []).map(c => [c.characterId, c.nameKo || c.characterId]));
+  if (allowSilhouettes) {
+    console.log(`[sc-images] 실루엣 허용 — 인물 ${Object.keys(silhouetteProfiles).length}명에 고정 윤곽 배정 (원경·뒷모습·얼굴 없음).`);
+  }
   console.log(`[sc-images] ${slots.length}개 이미지 슬롯 계획 (${holdSeconds}초마다 전환, 총 ${(timeline.at(-1)?.endMs / 60000).toFixed(1)}분).`);
 
   const planPath = join(jobDir, "image-plan.json");
@@ -108,19 +156,31 @@ export async function writeChapterImagePrompts({
   let written = 0;
   const failures = [];
 
+  let previousPrompt = null;
   for (const slot of slots) {
-    const hash = excerptHash(slot.excerpt);
+    const chapterTitle = chapterTitles.get(slot.chunkId) || null;
+    // The hash covers everything that shapes the prompt, so changing the context
+    // invalidates the cache instead of silently reusing a prompt built without it.
+    const slotCharacterIds = allowSilhouettes
+      ? charactersInSlot({ timeline, startMs: slot.startMs, endMs: slot.endMs }).filter(id => silhouetteProfiles[id])
+      : [];
+    const slotOutlines = slotCharacterIds.map(id => silhouetteProfiles[id]);
+    const hash = excerptHash(`${slot.excerpt}|${chapterTitle || ""}|${bookTitle || ""}|${allowSilhouettes ? slotOutlines.join("&") : "nopeople"}`);
     const prior = priorBySlot.get(slot.slotId);
     // Same slot, same narration -> the prompt would be identical (temperature 0).
     if (prior?.prompt && prior.excerptHash === hash) {
       slot.prompt = prior.prompt;
       slot.excerptHash = hash;
-      slot.imagePath = prior.imagePath || null;
+      slot.imagePath = planImageReuse({ slot, prior }).imagePath;
+      previousPrompt = slot.prompt;
       reused++;
       continue;
     }
 
-    const req = buildLocalPromptRequest({ excerpt: slot.excerpt, model });
+    const req = buildLocalPromptRequest({
+      excerpt: slot.excerpt, model, chapterTitle, bookTitle, previousPrompt,
+      silhouetteHints: slotCharacterIds.map(id => ({ name: characterNames.get(id) || id, outline: silhouetteProfiles[id] }))
+    });
     try {
       const res = await fetchImpl(new URL("/api/generate", ollamaBase), {
         method: "POST",
@@ -128,11 +188,18 @@ export async function writeChapterImagePrompts({
         body: JSON.stringify({ model: req.model, system: req.system, prompt: req.prompt, options: req.options, stream: false, think: false })
       });
       const data = await res.json();
-      const prompt = sanitizeImagePrompt(data.response);
+      let prompt = sanitizeImagePrompt(data.response, { allowSilhouettes });
+      // Re-inject any outline the model dropped, exactly as the creative pipeline's
+      // differentiation allocator does — an outline that varies breaks the illusion.
+      if (prompt && slotOutlines.length > 0) {
+        const suffix = buildStyleSuffix({ allowSilhouettes });
+        prompt = `${enforceSilhouetteAnchors(prompt.replace(`, ${suffix}`, ""), slotOutlines)}, ${suffix}`;
+      }
       if (!prompt) throw new Error(`unusable model output: ${JSON.stringify(String(data.response || data.error || "").slice(0, 120))}`);
       slot.prompt = prompt;
       slot.excerptHash = hash;
-      slot.imagePath = prior?.imagePath || null;
+      slot.imagePath = planImageReuse({ slot, prior }).imagePath;
+      previousPrompt = prompt;
       written++;
     } catch (err) {
       failures.push({ slotId: slot.slotId, error: err.message });
@@ -153,6 +220,8 @@ export async function writeChapterImagePrompts({
     holdSeconds,
     model,
     timelineEndMs: timeline.at(-1)?.endMs || 0,
+    allowSilhouettes,
+    silhouetteProfiles,
     slots,
     generatedAt: new Date().toISOString()
   };
@@ -197,6 +266,13 @@ export async function generateChapterImages({
   const slotCount = Math.max(1, routerConfig.slots.length);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+  // Submit no faster than the accounts can absorb. minSubmitGapMs is per slot, so with N
+  // slots the sustainable rate is one image every gap/N. Racing ahead of that only makes
+  // the provider's pacer reject us, which is both slower and noisier than simply waiting.
+  const submitGapMs = Math.ceil((hostConfig?.googleFlow?.minSubmitGapMs ?? 60_000) / slotCount);
+  let nextSubmitAtMs = 0;
+  console.log(`[sc-images] 계정 ${slotCount}개 · 제출 간격 ${Math.round(submitGapMs / 1000)}초 (계정당 ${Math.round((hostConfig?.googleFlow?.minSubmitGapMs ?? 60_000) / 1000)}초 페이싱).`);
+
   const failures = [];
   let done = 0;
   for (const [i, slot] of targets.entries()) {
@@ -212,6 +288,10 @@ export async function generateChapterImages({
     const releaseTimesMs = [];
     let lastError = null;
     while (true) {
+      const waitBeforeSubmit = nextSubmitAtMs - Date.now();
+      if (waitBeforeSubmit > 0) await sleep(waitBeforeSubmit);
+      nextSubmitAtMs = Date.now() + submitGapMs;
+
       const ctx = resolveSceneContext({ hostConfig, sceneOrder: i, excludedSlotIds: triedSlotIds });
       triedSlotIds.push(ctx.slot.id);
       try {

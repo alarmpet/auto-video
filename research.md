@@ -272,6 +272,17 @@ npm run yadam:dashboard
 
 각색 QA는 HPSL·창작 twist·성경 톤 규칙을 **비활성**하고, 원문 챕터 커버리지·수면 톤·인트로 스포일러·인명 일관성·한역 오염을 검사한다.
 
+### 7.5b 인물 표현 정책 — 원경 실루엣 허용 (2026-07-27 개정)
+
+기존 `static-ambient`는 **인물 완전 배제**였다. 운영자 결정으로 **원경 실루엣**을 허용하되 다음을 계약으로 고정한다.
+
+- **허용:** 뒷모습·원경·화면에서 작게. **금지:** 얼굴, 클로즈업, 정면 인물, 군중.
+- **일관성 유지 방식 — 고정 윤곽 어휘(레퍼런스 이미지 아님):** 실루엣이 담는 정보는 *윤곽*뿐이므로(키·외투 길이·모자·소지품) 텍스트 앵커로 충분하다. `assignSilhouetteProfiles`가 `characterId` 해시로 **겹치지 않는 풀**에서 윤곽을 결정적으로 배정하고(성별 반영), 등장 슬롯 프롬프트에 주입하며, 모델이 빠뜨리면 `enforceSilhouetteAnchors`가 **재주입**한다. `differentiation-allocator`의 축 강제 패턴과 동일하되 의상 풀은 시대 중립이다(그쪽은 한복 전용).
+- Flow 캐릭터 레퍼런스(`referenceImages`/`flowCharacters`)는 **사용하지 않는다.** 얼굴을 렌더링하지 않으므로 불필요하고, 생성 시간·할당량만 늘어난다. 얼굴 일관성이 필요해지면 그때 승격한다.
+- **어느 슬롯에 누가 나오는지**는 `charactersInSlot`이 `audio-timeline`의 화자 귀속에서 산출한다. 실측(gutenberg-103): 45슬롯 중 **30개 인물 등장 / 15개 순수 풍경** — 자연스러운 리듬이 생긴다.
+- 정제기는 실루엣 모드에서 인물 어휘를 살리되 **얼굴 관련 절은 통째로 제거**한다(`FACE_TERMS`).
+- 기본값은 `config/host.local.json`의 `sleepClassics.images.silhouettes`이며, `--silhouettes` / `--no-silhouettes`로 실행 단위 재정의 가능.
+
 ### 7.5 static-ambient의 QA 의미 (**Pass Shell 아님**)
 
 이미지를 생성하지 않는 프로필이라도 `visual-qa`를 **자동 패스시키지 않는다**(§1.1 무결성 원칙 준수). `generationMode: "static-ambient"`일 때 visual-qa는 스킵이 아니라 **대체 체크리스트**를 실제 수행한다: 파일 존재, 해상도 min, 포맷, 라이선스 필드(`commercialOk`), 세그먼트 슬롯 매핑, kenburns 입력 유효성. 리포트에 `gateType: "static-ambient-checklist"`, `passedChecks[]`, `skippedChecks[]`를 명시하고, **체크리스트 실패 시 `IMAGES` 실패**로 처리한다.
