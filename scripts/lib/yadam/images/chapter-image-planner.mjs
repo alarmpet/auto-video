@@ -122,7 +122,7 @@ export function buildLocalPromptRequest({
     "Be concrete and varied. A harbour, a desert, a jungle, a moving train, a ship's deck, a mountain pass and a city street are all different pictures — do not fall back on a generic interior.",
     "Take the time of day from the text. Do not make everything night.",
     silhouetteHints.length > 0
-      ? "Distant back-facing silhouettes are allowed and must stay small in the frame. Never show a face, never bring a figure close to the camera."
+      ? "The PLACE is the subject; any figure is a tiny background element, never the subject. Figures must be far away, seen from behind, and occupy only a small corner of the frame — never centred, never near the camera, never a visible face."
       : "Absolute rules: no people, no faces, no text, no lettering, no logos, no brand names.",
     "Do not summarise the plot. Describe the place itself as a still photograph would.",
     "Answer with ONE English phrase of 10-30 words. No preamble, no quotes, no explanation."
@@ -137,8 +137,12 @@ export function buildLocalPromptRequest({
 
   // Naming the exact outline keeps a recurring character recognisable from one image to
   // the next; a silhouette carries nothing else to recognise them by.
+  //
+  // Scale is stated BEFORE the outline. In the first live batch the detailed outline read
+  // as the subject — a caped-greatcoat figure filled the centre of frame — while "small in
+  // frame" sat unnoticed at the end of the style tail.
   const figures = silhouetteHints.length > 0
-    ? `\n\nFigures that may appear, seen from behind and far away — describe them with EXACTLY these words:\n${silhouetteHints.map(h => `- ${h.outline}`).join("\n")}`
+    ? `\n\nTiny distant background figures, far from the camera and seen from behind, occupying only a small corner of the frame. Describe each with EXACTLY these words:\n${silhouetteHints.map(h => `- ${h.outline}`).join("\n")}`
     : "";
 
   const avoid = previousPrompt
@@ -441,7 +445,7 @@ export function assignSilhouetteProfiles({ characters = [] }) {
 export function buildStyleSuffix({ allowSilhouettes = false } = {}) {
   const base = "cinematic, soft focus, muted low-contrast palette, gentle grain";
   return allowSilhouettes
-    ? `${base}, distant back-facing silhouettes only, small in frame, no faces, no text, 16:9`
+    ? `${base}, any figures tiny and far away in the background seen from behind, never centred, no faces, no text, 16:9`
     : `${base}, no people, no text, 16:9`;
 }
 
@@ -465,7 +469,41 @@ export function charactersInSlot({ timeline, startMs, endMs }) {
  */
 export function enforceSilhouetteAnchors(prompt, outlines = []) {
   let text = String(prompt || "");
+  if (outlines.length === 0) return text;
+
   const missing = outlines.filter(o => o && !text.toLowerCase().includes(o.toLowerCase()));
-  if (missing.length === 0) return text;
-  return `${text.replace(/[\s,]+$/, "")}, with ${missing.join(", and ")} seen from behind in the distance`;
+  if (missing.length > 0) {
+    text = `${text.replace(/[\s,]+$/, "")}, and far in the background, tiny and seen from behind, ${missing.join(", and ")}`;
+  }
+
+  // Presence is not enough. When the model wrote the outline itself it usually wrote it as
+  // the subject, with no scale at all — and those are exactly the prompts that render a
+  // figure filling the frame. Guarantee the constraint either way.
+  if (!/\b(tiny|small|distant|far away|far in the background|in the distance)\b/i.test(text)) {
+    text = `${text.replace(/[\s,]+$/, "")}, the figures tiny and far away in the background, seen from behind`;
+  }
+
+  return text;
+}
+
+/**
+ * Identifies the prompt-writing recipe: the system prompt, the figure clause and the style
+ * tail. Bump it whenever any of that wording changes, or cached prompts are reused verbatim
+ * and the change silently does nothing — which is what happened when the figure-scale
+ * wording was tightened and all 45 prompts came back "reused".
+ */
+export const PROMPT_RECIPE_VERSION = "2026-07-27.figure-scale-guaranteed";
+
+/** Everything that determines a slot's prompt, hashed into one cache key. */
+export function buildPromptCacheKey({
+  excerpt,
+  chapterTitle = null,
+  bookTitle = null,
+  outlines = [],
+  recipeVersion = PROMPT_RECIPE_VERSION
+}) {
+  return createHash("sha256")
+    .update(JSON.stringify([String(excerpt ?? ""), chapterTitle || "", bookTitle || "", outlines, recipeVersion]), "utf8")
+    .digest("hex")
+    .slice(0, 16);
 }

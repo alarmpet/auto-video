@@ -34,6 +34,7 @@ import {
   buildStyleSuffix,
   enforceSilhouetteAnchors,
   charactersInSlot,
+  buildPromptCacheKey,
   DEFAULT_IMAGE_HOLD_SECONDS
 } from "./lib/yadam/images/chapter-image-planner.mjs";
 import { createGoogleFlowImageProvider } from "./lib/providers/google-flow/index.mjs";
@@ -165,7 +166,10 @@ export async function writeChapterImagePrompts({
       ? charactersInSlot({ timeline, startMs: slot.startMs, endMs: slot.endMs }).filter(id => silhouetteProfiles[id])
       : [];
     const slotOutlines = slotCharacterIds.map(id => silhouetteProfiles[id]);
-    const hash = excerptHash(`${slot.excerpt}|${chapterTitle || ""}|${bookTitle || ""}|${allowSilhouettes ? slotOutlines.join("&") : "nopeople"}`);
+    const hash = buildPromptCacheKey({
+      excerpt: slot.excerpt, chapterTitle, bookTitle,
+      outlines: allowSilhouettes ? slotOutlines : []
+    });
     const prior = priorBySlot.get(slot.slotId);
     // Same slot, same narration -> the prompt would be identical (temperature 0).
     if (prior?.prompt && prior.excerptHash === hash) {

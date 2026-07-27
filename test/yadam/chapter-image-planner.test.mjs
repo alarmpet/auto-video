@@ -13,7 +13,9 @@ import {
   assignSilhouetteProfiles,
   buildStyleSuffix,
   enforceSilhouetteAnchors,
-  charactersInSlot
+  charactersInSlot,
+  PROMPT_RECIPE_VERSION,
+  buildPromptCacheKey
 } from "../../scripts/lib/yadam/images/chapter-image-planner.mjs";
 
 function scene(sceneId, chunkId, startMs, endMs, text) {
@@ -434,10 +436,11 @@ test("buildStyleSuffix forbids people entirely, or restricts them to distant sil
   assert.match(none, /no people/);
 
   const sil = buildStyleSuffix({ allowSilhouettes: true });
-  assert.ok(!/no people/.test(sil), "silhouettes are allowed in this mode");
-  assert.match(sil, /silhouette/i);
+  assert.ok(!/no people/.test(sil), "figures are allowed in this mode");
   assert.match(sil, /no faces/i, "faces stay forbidden even when figures are allowed");
-  assert.match(sil, /distant|far/i, "figures must stay small in frame for a sleep format");
+  assert.match(sil, /tiny|small/i, "scale must be constrained");
+  assert.match(sil, /far|distant|background/i, "figures must stay in the background");
+  assert.match(sil, /behind/i, "back-facing only");
 });
 
 test("sanitizeImagePrompt keeps silhouettes when they are allowed but still strips faces", () => {
@@ -521,5 +524,65 @@ test("buildLocalPromptRequest actually hands the silhouette outlines to the mode
   });
 
   assert.ok(req.prompt.includes("a tall figure in a long dark frock coat"), req.prompt);
-  assert.match(req.system, /silhouette/i);
+  assert.match(req.system, /figure/i, "the system prompt must acknowledge figures are permitted");
+});
+
+// The first live batch showed the outline detail was being read as the SUBJECT: a
+// caped-greatcoat figure filled the centre of the frame and a second stood mid-ground
+// facing the camera, despite "small in frame" sitting in the style tail. Scale has to be
+// stated where the figures are introduced, not appended after everything else.
+test("the figure clause leads with scale so outlines are not read as the subject", () => {
+  const req = buildLocalPromptRequest({
+    excerpt: "…",
+    silhouetteHints: [{ name: "포그", outline: "a tall figure in a long dark frock coat and a top hat" }]
+  });
+
+  const clause = req.prompt.slice(req.prompt.search(/Tiny distant background figures/i));
+  assert.match(clause, /tiny|small|far|distant/i, "scale must be stated up front");
+  assert.match(clause, /background/i);
+  assert.match(req.system, /background element|not the subject|never the subject/i);
+});
+
+test("enforceSilhouetteAnchors states the scale when it re-injects an outline", () => {
+  const out = enforceSilhouetteAnchors("a foggy quay at dawn", ["a tall figure in a long coat"]);
+  assert.match(out, /tiny|small|far|distant/i, out);
+  assert.match(out, /background|distance/i, out);
+});
+
+// Prompts were cached on excerpt + chapter + outlines only, so rewording the template
+// itself changed nothing: after tightening the figure-scale wording, all 45 prompts came
+// back "reused" with the old text. The cache key has to cover the recipe too.
+test("PROMPT_RECIPE_VERSION is part of what identifies a prompt", () => {
+  assert.equal(typeof PROMPT_RECIPE_VERSION, "string");
+  assert.ok(PROMPT_RECIPE_VERSION.length > 0);
+
+  const a = buildPromptCacheKey({ excerpt: "x", chapterTitle: "c", bookTitle: "b", outlines: ["o"] });
+  const b = buildPromptCacheKey({ excerpt: "x", chapterTitle: "c", bookTitle: "b", outlines: ["o"] });
+  assert.equal(a, b, "same inputs and same recipe must be stable");
+
+  const changed = buildPromptCacheKey({ excerpt: "x", chapterTitle: "c", bookTitle: "b", outlines: ["o"], recipeVersion: "different" });
+  assert.notEqual(a, changed, "a new recipe must invalidate cached prompts");
+});
+
+test("buildPromptCacheKey separates people-mode from silhouette-mode", () => {
+  const none = buildPromptCacheKey({ excerpt: "x", outlines: [] });
+  const withFig = buildPromptCacheKey({ excerpt: "x", outlines: ["a tall figure"] });
+  assert.notEqual(none, withFig);
+});
+
+test("enforceSilhouetteAnchors guarantees scale even when the model already wrote the outline", () => {
+  // 5 of 30 prompts listed the figures without any scale word, because nothing was
+  // "missing" so no anchor was appended — and those are exactly the ones that render a
+  // figure filling the frame.
+  const outline = "a tall figure in a long dark frock coat";
+  const out = enforceSilhouetteAnchors(`a London street at dusk with ${outline} walking`, [outline]);
+
+  assert.match(out, /tiny|small|far|distant/i, `no scale constraint: ${out}`);
+  assert.equal(out.split("frock coat").length - 1, 1, "must not duplicate the outline");
+});
+
+test("enforceSilhouetteAnchors leaves an already-scaled prompt alone", () => {
+  const outline = "a tall figure in a long dark frock coat";
+  const scene = `a London street at dusk, tiny and far away, ${outline} seen from behind`;
+  assert.equal(enforceSilhouetteAnchors(scene, [outline]), scene);
 });
