@@ -291,6 +291,7 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
    - Volume(권) 경계 자동 스냅 (Task C): `scripts/lib/yadam/corpus/chapterizer.mjs` (Volume / Book / Part 헤딩 인식)
    - 유튜브 SEO & 마케팅 패널 (Task D): `scripts/lib/yadam/seo-prompt-template.mjs` $\rightarrow$ `POST /api/actions/sc/seo` (효능 단정 표현 결정적 필터링 + PD 저작권 고지 결정적 조립)
    - 참고(2026-07-26): 본 엔드포인트는 임포트 누락으로 호출 시마다 ReferenceError를 던지고 있었고, 이를 호출하는 테스트가 없어 전 스위트가 GREEN인 채로 방치되었다. 이후 회귀 테스트를 추가했다.
+   - **메타데이터 출처 계약 (2026-07-27):** 제목·저자·사망년·초판은 **`data/sleep-classics/catalog.index.json`(78권)** 에서 조회하며, 코드 내 `BOOK_META`(8권)는 폴백 전용이다. 카탈로그를 보지 않던 시절 `gutenberg-103`은 제목이 책 ID로, 저작권 고지의 저자가 `Unknown`(실제 Jules Verne)으로 발행됐고, 태그에는 다른 책 이름(`오만과편견`)이 전 영상에 하드코딩돼 있었다. **태그는 해당 도서에서 파생한다.**
 
 2. **디스크 영속성 및 독립 재합성 (Re-synthesis Guarantee):**
    - 대본(`script.txt`)과 성우 설정(`config/host.local.json`)은 브라우저 세션과 상관없이 디스크에 영구 보관된다.
@@ -340,12 +341,32 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
 
 `charsPerMinute`는 **공백 제외 한국어 글자수 ÷ 전체 타임라인 분(나레이션 + 간격)** 기준이다. 트림 후 실측 271자/분으로 프로필의 **270이 정확함을 확인**했다(`speechRateCalibration`). 트림 전에는 패딩 때문에 253으로 관측되므로 **반드시 트림 이후에 측정**한다.
 
+### 7.10.3b 자막은 TTS 씬과 분리한다 (2026-07-27 신설)
+
+**자막 큐는 씬 경계와 무관하게 재산출한다.** TTS 씬 크기(`MAX_TTS_CHAR_LIMIT = 200`)는 ONNX 텐서 한계이지 가독 한계가 아니다. 씬 1개 = 자막 1개로 두면 200자 자막이 5줄로 33초간 화면 좌우 끝까지 깔린다(실측).
+
+- `buildCaptionCues`가 `subtitle-service.mjs`의 `splitTextIntoCues`(26 grapheme 규칙)로 큐를 재분할하고, 각 큐에 씬 구간을 **길이 비례로 배분**한다. 큐는 씬을 빈틈·겹침 없이 타일링한다.
+- **개행 정규화 필수:** SRT에서 빈 줄은 큐의 끝이다. 각색 대본의 챕터 제목 뒤 `
+
+`이 그대로 실려 561씬 중 9개 자막이 본문을 잃고 고아 블록을 만들었다.
+- 화자 접두사(`[파스파르투]`)는 **씬의 첫 큐에만** 붙인다.
+- **버닝 마진은 libass 스크립트 좌표(약 384폭) 기준**이며 픽셀이 아니다. 1920×1080 렌더 실측으로 `MarginL/R=32`, `MarginV=20`(하단 86px)을 사용한다.
+- 실측 (gutenberg-103, 561씬): 큐 **1,923개**, 중앙값 22자/3.3초, 최대 36자/5.5초, 80자 초과 0, 7초 초과 0, SRT 형식 위반 0.
+
 ### 7.10.4 합성 경로 · 재개 · 잔재 정리
 
 - **HTTP 우선:** `supertonic.baseUrl`의 `/health`가 응답하면 `POST /api/tts`를 사용한다 (실측 4.65초/씬). 미기동 시 CLI 폴백 (6.8초/씬 — 씬마다 ONNX 모델 재로드).
 - **재개(기본값):** `audio/scene-index.json`이 `sha256(text|voice|speed|totalStep)` 키로 클립의 신원을 기록한다. 키가 일치하고 WAV가 존재할 때만 재사용하며, 대본이 수정되면 자동으로 재합성한다. `--force`로 전량 재합성.
 - **잔재 정리:** 현재 대본이 참조하지 않는 `scene-NNNN.wav|txt`는 실행 끝에 삭제한다 (과거 한 잡에 431씬 대비 2,513개 WAV가 잔류).
 - **실행 리포트:** `tts-report.json` (실패 씬, 제거된 무음, 실측 발화속도, 사용 엔진, 재사용 씬 수).
+
+---
+
+### 7.10.5 CapCut 핸드오프는 사실만 표기한다 (2026-07-27)
+
+`buildCapCutHandoff`는 **영상 트랙과 CapCut 설치가 둘 다 있을 때만** `mode: "capcut-draft"`를 표방한다. 그 외에는 `mode: "manual-import"`로 "수동으로 가져오세요"를 명시한다. 과거에는 export 디렉토리에 573바이트 JSON을 쓰고 "CapCut 프로젝트 목록에서 선택하세요"라고 안내했는데, CapCut 프로젝트는 `draft_content.json` + `draft_meta_info.json`이 **CapCut 자신의 드래프트 폴더**에 있어야 하므로 찾을 수 있는 것이 애초에 없었다.
+
+> 실제 어댑터(`capcut/assemble-capcut.mjs` → `build_editable_draft.py`)와 venv·드래프트 폴더·캡션 스타일은 모두 존재한다. 연결은 미이행 상태이며, 연결 전까지 표기를 사실에 맞춘 것이다.
 
 ---
 
@@ -384,6 +405,14 @@ Sleep Classics 채널의 독립 실행 및 오디오북 영상 제작 파이프�
 - `chapter-image-manifest.json`이 있고 QA를 통과했으며 모든 슬롯에 파일이 있을 때만 이미지 트랙을 사용한다. 하나라도 어긋나면 **기존 단일 앰비언트 이미지로 폴백**한다(검은 화면 구간이 생기는 영상을 내보내는 것보다 낫다). 결과는 `visualMode: "chapter-images" | "ambient-still" | "solid-colour"`으로 보고된다.
 - 슬롯마다 무음 세그먼트를 개별 렌더링한 뒤 `-c copy`로 이어붙인다. 50장짜리 2시간 영상을 단일 `filter_complex`로 처리하지 않기 위함이다.
 - 켄번스(zoompan)는 **사용하지 않는다.** 정지 이미지 + 1초 페이드 인/아웃이 저자극 수면 포맷에 더 적합하고, 수 시간 분량에서 인코딩 비용도 훨씬 낮다.
+
+### 7.11.5b Flow 제출 페이싱 계약 (**되먹임 주의**)
+
+- `minSubmitGapMs`(기본 60초)는 **슬롯별** 로컬 스로틀이고, `failureCooldownMs`(기본 30분)는 **Flow가 실제로 거부**했을 때의 백오프다. **이 둘을 섞으면 안 된다.**
+- 과거 회귀: 러너가 간격보다 빨리 제출 → 페이서가 자기 스로틀로 `FLOW_RATE_LIMITED`를 던짐 → 프로바이더가 이를 Flow 거부로 오인해 **30분 벌칙** 적용 → 몇 초 만에 6계정 전부 잠김 → 52장 중 **49장 즉시 실패**. 실측 확인: 6슬롯이 21~29분 쿨다운(`source: "rate-limit-detected"`).
+- 계약: 페이서의 자체 거부는 `localPacing: true`로 표시하며, **프로바이더는 이 경우 장기 쿨다운을 적용하지 않는다.**
+- 러너는 **`minSubmitGapMs / 슬롯수` 간격으로 선제 제출**하여 애초에 스로틀을 건드리지 않는다. 실패 시에는 다른 슬롯으로 회전하고, 전 슬롯 소진 시 **가장 먼저 풀리는 슬롯**까지만 대기한다.
+- 프로바이더의 `outputPath`는 **잡 디렉토리 상대경로**다. 그대로 저장하면 이후 모든 `existsSync`가 실패하므로 반드시 `resolveGeneratedImagePath`로 고정한다.
 
 ### 7.11.6 산출물
 
